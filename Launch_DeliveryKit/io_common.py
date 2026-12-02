@@ -16,13 +16,13 @@ def export_objects(
     use_active_collection=False,
     collection="",
 ):
-    if use_selection:
+    if collection:
+        source_collection = bpy.data.collections.get(collection)
+        objects = list(source_collection.all_objects) if source_collection else []
+    elif use_selection:
         objects = list(context.selected_objects)
     elif use_active_collection:
         objects = list(context.collection.all_objects) if context.collection else []
-    elif collection:
-        source_collection = bpy.data.collections.get(collection)
-        objects = list(source_collection.all_objects) if source_collection else []
     else:
         objects = list(context.scene.objects)
     

@@ -3,7 +3,7 @@ import os
 import re
 
 import bpy
-from bpy_extras.io_utils import ExportHelper, ImportHelper
+from bpy_extras.io_utils import ExportHelper, ImportHelper, poll_file_object_drop
 
 try:
 	from .io_common import EXPORT_BATCH_MODES, export_objects, object_export_path
@@ -437,10 +437,13 @@ class IMPORT_SCENE_OT_csv_data(bpy.types.Operator, ImportHelper):
 
 	filename_ext = ".csv"
 	filter_glob: bpy.props.StringProperty(default="*.csv", options={'HIDDEN'}, maxlen=255)
-	files: bpy.props.CollectionProperty(type=bpy.types.OperatorFileListElement)
-	directory: bpy.props.StringProperty(subtype='DIR_PATH')
+	files: bpy.props.CollectionProperty(type=bpy.types.OperatorFileListElement, options={'HIDDEN', 'SKIP_SAVE'})
+	directory: bpy.props.StringProperty(subtype='DIR_PATH', options={'HIDDEN', 'SKIP_SAVE'})
 	mode: bpy.props.EnumProperty(name="Mode", items=CSV_MODES, default='POINTS')
 	import_mode: bpy.props.EnumProperty(name="Import Mode", items=CSV_IMPORT_MODES, default='SEPARATE')
+
+	def invoke(self, context, event):
+		return self.invoke_popup(context)
 
 	def draw(self, context):
 		layout = self.layout
@@ -448,7 +451,8 @@ class IMPORT_SCENE_OT_csv_data(bpy.types.Operator, ImportHelper):
 		layout.prop(self, "import_mode", expand=True)
 
 	def execute(self, context):
-		filepaths = [os.path.join(self.directory, item.name) for item in self.files] if self.files else [self.filepath]
+		base_dir = self.directory or os.path.dirname(self.filepath)
+		filepaths = [os.path.join(base_dir, item.name) for item in self.files] if self.files else [self.filepath]
 		filepaths = [path for path in filepaths if path.lower().endswith('.csv')]
 		if not filepaths:
 			self.report({'ERROR'}, "No CSV files selected.")
@@ -524,11 +528,13 @@ class EXPORT_SCENE_OT_csv_data(bpy.types.Operator, ExportHelper):
 
 	def draw(self, context):
 		layout = self.layout
+		is_file_browser = bool(context.space_data and context.space_data.type == 'FILE_BROWSER')
 		layout.prop(self, "mode", expand=True)
 		layout.prop(self, "batch_mode")
-		layout.prop(self, "use_selection")
-		layout.prop(self, "use_active_collection")
-		layout.prop_search(self, "collection", bpy.data, "collections")
+		if is_file_browser:
+			layout.prop(self, "use_selection")
+			layout.prop(self, "use_active_collection")
+			layout.prop_search(self, "collection", bpy.data, "collections")
 		if self.mode == 'POINTS':
 			layout.prop(self, "include_attributes")
 			channels = layout.grid_flow(row_major=True, columns=3, even_columns=True, even_rows=False, align=False)
@@ -589,6 +595,18 @@ class EXPORT_SCENE_OT_csv_data(bpy.types.Operator, ExportHelper):
 		return {'FINISHED'}
 
 
+class IO_FH_csv_data(bpy.types.FileHandler):
+	bl_idname = "IO_FH_csv_data"
+	bl_label = "CSV Data"
+	bl_import_operator = IMPORT_SCENE_OT_csv_data.bl_idname
+	bl_export_operator = EXPORT_SCENE_OT_csv_data.bl_idname
+	bl_file_extensions = ".csv"
+
+	@classmethod
+	def poll_drop(cls, context):
+		return poll_file_object_drop(context)
+
+
 def menu_func_import(self, context):
 	self.layout.operator(IMPORT_SCENE_OT_csv_data.bl_idname, text="CSV Data (.csv)")
 
@@ -600,6 +618,7 @@ def menu_func_export(self, context):
 classes = (
 	IMPORT_SCENE_OT_csv_data,
 	EXPORT_SCENE_OT_csv_data,
+	IO_FH_csv_data,
 )
 
 

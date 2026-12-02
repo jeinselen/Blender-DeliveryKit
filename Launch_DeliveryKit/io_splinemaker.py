@@ -8,7 +8,7 @@ from typing import Sequence
 import bpy
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, StringProperty
 from bpy.types import Operator
-from bpy_extras.io_utils import ExportHelper, ImportHelper
+from bpy_extras.io_utils import ExportHelper, ImportHelper, poll_file_object_drop
 
 try:
     from .io_common import EXPORT_BATCH_MODES, export_objects, object_export_path
@@ -510,16 +510,23 @@ class IMPORT_SCENE_OT_spline_maker_json(Operator, ImportHelper):
         type=bpy.types.OperatorFileListElement,
         options={"HIDDEN", "SKIP_SAVE"},
     )
-    directory: StringProperty(subtype="DIR_PATH", options={"HIDDEN"})
+    directory: StringProperty(subtype="DIR_PATH", options={"HIDDEN", "SKIP_SAVE"})
     select_result: BoolProperty(
         name="Select Result",
         description="Select and activate the imported curve object or objects after import",
         default=True,
     )
     
+    def invoke(self, context: bpy.types.Context, event):
+        return self.invoke_popup(context)
+    
+    def draw(self, context: bpy.types.Context) -> None:
+        layout = self.layout
+        layout.prop(self, "select_result")
+    
     def _iter_filepaths(self) -> list[str]:
         if self.files:
-            base_dir = Path(self.directory)
+            base_dir = Path(self.directory or Path(self.filepath).parent)
             return [str(base_dir / entry.name) for entry in self.files]
         return [self.filepath]
     
@@ -605,10 +612,12 @@ class EXPORT_SCENE_OT_spline_maker_json(Operator, ExportHelper):
     
     def draw(self, context: bpy.types.Context) -> None:
         layout = self.layout
+        is_file_browser = bool(context.space_data and context.space_data.type == "FILE_BROWSER")
         layout.prop(self, "batch_mode")
-        layout.prop(self, "use_selection")
-        layout.prop(self, "use_active_collection")
-        layout.prop_search(self, "collection", bpy.data, "collections")
+        if is_file_browser:
+            layout.prop(self, "use_selection")
+            layout.prop(self, "use_active_collection")
+            layout.prop_search(self, "collection", bpy.data, "collections")
     
     def _resolve_curve_objects(self, context: bpy.types.Context) -> list[bpy.types.Object]:
         return export_objects(
@@ -691,6 +700,18 @@ class EXPORT_SCENE_OT_spline_maker_json(Operator, ExportHelper):
 
 
 
+class IO_FH_spline_maker_json(bpy.types.FileHandler):
+    bl_idname = "IO_FH_spline_maker_json"
+    bl_label = "SplineMaker Project"
+    bl_import_operator = IMPORT_SCENE_OT_spline_maker_json.bl_idname
+    bl_export_operator = EXPORT_SCENE_OT_spline_maker_json.bl_idname
+    bl_file_extensions = ".json"
+
+    @classmethod
+    def poll_drop(cls, context):
+        return poll_file_object_drop(context)
+
+
 def menu_func_import(self, _context):
     self.layout.operator(
         IMPORT_SCENE_OT_spline_maker_json.bl_idname,
@@ -708,6 +729,7 @@ def menu_func_export(self, _context):
 classes = (
     IMPORT_SCENE_OT_spline_maker_json,
     EXPORT_SCENE_OT_spline_maker_json,
+    IO_FH_spline_maker_json,
 )
 
 

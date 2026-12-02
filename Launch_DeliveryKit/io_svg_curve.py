@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 import bpy
-from bpy_extras.io_utils import ExportHelper, ImportHelper
+from bpy_extras.io_utils import ExportHelper, ImportHelper, poll_file_object_drop
 from mathutils import Matrix, Vector
 
 try:
@@ -531,10 +531,12 @@ class EXPORT_CURVE_OT_svg_bezier_nurbs(bpy.types.Operator, ExportHelper):
 
     def draw(self, context):
         layout = self.layout
+        is_file_browser = bool(context.space_data and context.space_data.type == "FILE_BROWSER")
         layout.prop(self, "batch_mode")
-        layout.prop(self, "use_selection")
-        layout.prop(self, "use_active_collection")
-        layout.prop_search(self, "collection", bpy.data, "collections")
+        if is_file_browser:
+            layout.prop(self, "use_selection")
+            layout.prop(self, "use_active_collection")
+            layout.prop_search(self, "collection", bpy.data, "collections")
         layout.prop(self, "tolerance")
         layout.prop(self, "coordinate_scale")
         layout.prop(self, "view_box_mode")
@@ -833,15 +835,45 @@ class IMPORT_CURVE_OT_svg_bezier_nurbs(bpy.types.Operator, ImportHelper):
 
     filename_ext = ".svg"
     filter_glob: bpy.props.StringProperty(default="*.svg", options={"HIDDEN"})
+    files: bpy.props.CollectionProperty(type=bpy.types.OperatorFileListElement, options={"HIDDEN", "SKIP_SAVE"})
+    directory: bpy.props.StringProperty(subtype="DIR_PATH", options={"HIDDEN", "SKIP_SAVE"})
+
+    def invoke(self, context, event):
+        if self.filepath or self.files:
+            return self.execute(context)
+        return super().invoke(context, event)
 
     def execute(self, context):
+        base_dir = self.directory or os.path.dirname(self.filepath)
+        filepaths = [os.path.join(base_dir, item.name) for item in self.files] if self.files else [self.filepath]
+        filepaths = [path for path in filepaths if path and path.lower().endswith(".svg")]
+        if not filepaths:
+            self.report({"ERROR"}, "No SVG files selected")
+            return {"CANCELLED"}
         try:
-            obj = import_svg(self.filepath)
+            imported = [import_svg(context, filepath) for filepath in filepaths]
         except Exception as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
-        self.report({"INFO"}, f"Imported SVG curve object: {obj.name}")
+        for selected in context.selected_objects:
+            selected.select_set(False)
+        for obj in imported:
+            obj.select_set(True)
+        context.view_layer.objects.active = imported[-1]
+        self.report({"INFO"}, f"Imported {len(imported)} SVG curve object(s)")
         return {"FINISHED"}
+
+
+class IO_FH_svg_bezier_nurbs(bpy.types.FileHandler):
+    bl_idname = "IO_FH_svg_bezier_nurbs"
+    bl_label = "NURBS/Bezier Curves"
+    bl_import_operator = IMPORT_CURVE_OT_svg_bezier_nurbs.bl_idname
+    bl_export_operator = EXPORT_CURVE_OT_svg_bezier_nurbs.bl_idname
+    bl_file_extensions = ".svg"
+
+    @classmethod
+    def poll_drop(cls, context):
+        return poll_file_object_drop(context)
 
 
 classes = (
@@ -849,6 +881,7 @@ classes = (
     CURVE_OT_derive_nurbs_from_bezier,
     EXPORT_CURVE_OT_svg_bezier_nurbs,
     IMPORT_CURVE_OT_svg_bezier_nurbs,
+    IO_FH_svg_bezier_nurbs,
 )
 
 

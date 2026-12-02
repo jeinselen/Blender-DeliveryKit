@@ -6,7 +6,7 @@ import re
 import xml.etree.ElementTree as ET
 
 import bpy
-from bpy_extras.io_utils import ExportHelper, ImportHelper
+from bpy_extras.io_utils import ExportHelper, ImportHelper, poll_file_object_drop
 from mathutils import Vector
 
 from .io_common import EXPORT_BATCH_MODES, export_objects, object_export_path
@@ -563,18 +563,44 @@ class IMPORT_MESH_OT_svg_vectors(bpy.types.Operator, ImportHelper):
     bl_options = {"PRESET", "UNDO"}
     filename_ext = ".svg"
     filter_glob: bpy.props.StringProperty(default="*.svg", options={"HIDDEN"})
+    files: bpy.props.CollectionProperty(type=bpy.types.OperatorFileListElement, options={"HIDDEN", "SKIP_SAVE"})
+    directory: bpy.props.StringProperty(subtype="DIR_PATH", options={"HIDDEN", "SKIP_SAVE"})
     plane: bpy.props.EnumProperty(name="Plane", items=(("XY", "XY", "Import on XY"), ("YZ", "YZ", "Import on YZ"), ("XZ", "XZ", "Import on XZ")), default="XY")
     layer_offset: bpy.props.FloatProperty(name="Layer Offset", description="Depth offset between SVG elements", default=0.001, min=0.0, subtype="DISTANCE", unit="LENGTH")
     pixels_per_unit: bpy.props.FloatProperty(name="Pixels per Blender Unit", default=100.0, min=0.0001, soft_max=1000.0)
     curve_resolution: bpy.props.IntProperty(name="Curve Resolution", default=12, min=1, soft_max=64)
 
+    def invoke(self, context, event):
+        return self.invoke_popup(context)
+
+    def draw(self, context):
+        layout = self.layout
+        layout.prop(self, "plane", expand=True)
+        layout.prop(self, "layer_offset")
+        layout.prop(self, "pixels_per_unit")
+        layout.prop(self, "curve_resolution")
+
     def execute(self, context):
+        base_dir = self.directory or os.path.dirname(self.filepath)
+        filepaths = [os.path.join(base_dir, item.name) for item in self.files] if self.files else [self.filepath]
+        filepaths = [path for path in filepaths if path and path.lower().endswith(".svg")]
+        if not filepaths:
+            self.report({"ERROR"}, "No SVG files selected")
+            return {"CANCELLED"}
         try:
-            obj = import_svg_mesh(context, self.filepath, self.plane, self.layer_offset, self.pixels_per_unit, self.curve_resolution)
+            imported = [
+                import_svg_mesh(context, filepath, self.plane, self.layer_offset, self.pixels_per_unit, self.curve_resolution)
+                for filepath in filepaths
+            ]
         except Exception as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
-        self.report({"INFO"}, f"Imported SVG mesh: {obj.name}")
+        for selected in context.selected_objects:
+            selected.select_set(False)
+        for obj in imported:
+            obj.select_set(True)
+        context.view_layer.objects.active = imported[-1]
+        self.report({"INFO"}, f"Imported {len(imported)} SVG mesh(es)")
         return {"FINISHED"}
 
 
@@ -590,6 +616,8 @@ class EXPORT_MESH_OT_svg_vectors(bpy.types.Operator, ExportHelper):
     coordinate_scale: bpy.props.FloatProperty(name="SVG Units per Blender Unit", default=100.0, min=0.0001, soft_max=1000.0)
     batch_mode: bpy.props.EnumProperty(name="Batch Mode", items=EXPORT_BATCH_MODES, default="OFF")
     use_selection: bpy.props.BoolProperty(name="Selected Objects", default=True)
+    use_active_collection: bpy.props.BoolProperty(name="Active Collection", default=False)
+    collection: bpy.props.StringProperty(name="Collection", default="")
 
     def invoke(self, context, event):
         if context.area and context.area.type == "VIEW_3D":
@@ -598,16 +626,26 @@ class EXPORT_MESH_OT_svg_vectors(bpy.types.Operator, ExportHelper):
 
     def draw(self, context):
         layout = self.layout
+        is_file_browser = bool(context.space_data and context.space_data.type == "FILE_BROWSER")
         layout.prop(self, "source")
         if self.source == "MESH":
             layout.prop(self, "projection")
         layout.prop(self, "merge_islands")
         layout.prop(self, "coordinate_scale")
         layout.prop(self, "batch_mode")
-        layout.prop(self, "use_selection")
+        if is_file_browser:
+            layout.prop(self, "use_selection")
+            layout.prop(self, "use_active_collection")
+            layout.prop_search(self, "collection", bpy.data, "collections")
 
     def execute(self, context):
-        objects = export_objects(context, {"MESH"}, use_selection=self.use_selection)
+        objects = export_objects(
+            context,
+            {"MESH"},
+            use_selection=self.use_selection,
+            use_active_collection=self.use_active_collection,
+            collection=self.collection,
+        )
         if not objects:
             self.report({"ERROR"}, "No mesh objects were found for export")
             return {"CANCELLED"}
@@ -627,7 +665,23 @@ class EXPORT_MESH_OT_svg_vectors(bpy.types.Operator, ExportHelper):
         return {"FINISHED"}
 
 
-classes = (IMPORT_MESH_OT_svg_vectors, EXPORT_MESH_OT_svg_vectors)
+class IO_FH_svg_vectors(bpy.types.FileHandler):
+    bl_idname = "IO_FH_svg_vectors"
+    bl_label = "SVG Mesh / UV"
+    bl_import_operator = IMPORT_MESH_OT_svg_vectors.bl_idname
+    bl_export_operator = EXPORT_MESH_OT_svg_vectors.bl_idname
+    bl_file_extensions = ".svg"
+
+    @classmethod
+    def poll_drop(cls, context):
+        return poll_file_object_drop(context)
+
+
+classes = (
+    IMPORT_MESH_OT_svg_vectors,
+    EXPORT_MESH_OT_svg_vectors,
+    IO_FH_svg_vectors,
+)
 
 
 def import_menu(self, context):
