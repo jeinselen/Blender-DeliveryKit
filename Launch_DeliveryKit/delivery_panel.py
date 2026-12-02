@@ -79,27 +79,25 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 		active_object = original_active_object
 		if original_selection and active_object not in original_selection:
 			active_object = original_selection[0]
-			context.view_layer.objects.active = active_object
 		active_object_name = active_object.name if active_object else ""
 		object_mode = active_object.mode if active_object is not None else None
 		
 		def restore_export_state():
-			for obj in list(context.selected_objects):
-				obj.select_set(False)
-			for obj_name in original_selection_names:
-				obj = bpy.data.objects.get(obj_name)
-				if obj is not None:
-					obj.select_set(True)
-			if active_object_name and object_mode:
-				obj = bpy.data.objects.get(active_object_name)
-				if obj is not None:
-					context.view_layer.objects.active = obj
-					if obj.mode != object_mode:
-						bpy.ops.object.mode_set(mode = object_mode)
-			if original_active_name:
-				obj = bpy.data.objects.get(original_active_name)
-				if obj is not None:
-					context.view_layer.objects.active = obj
+			try:
+				for obj in list(context.selected_objects):
+					obj.select_set(False)
+				for obj_name in original_selection_names:
+					obj = bpy.data.objects.get(obj_name)
+					if obj is not None:
+						obj.select_set(True)
+				if active_object_name and object_mode:
+					obj = bpy.data.objects.get(active_object_name)
+					if obj is not None:
+						context.view_layer.objects.active = obj
+						if obj.mode != object_mode:
+							bpy.ops.object.mode_set(mode = object_mode)
+			finally:
+				context.view_layer.objects.active = bpy.data.objects.get(original_active_name) if original_active_name else None
 		
 		def run_export(operator, message, **kwargs):
 			try:
@@ -125,40 +123,41 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 		if not location:
 			self.report({'ERROR'}, "Save the blend file or set an absolute delivery location")
 			return {'CANCELLED'}
-
-		# Create directory if it doesn't exist yet
-		if not os.path.exists(location):
-			os.makedirs(location, exist_ok = True)
-		
-		# Save then override the current mode to OBJECT
-		if active_object is not None:
-			bpy.ops.object.mode_set(mode = 'OBJECT')
-		
-		# Check if at least one object is selected, if not, convert selected collection into object selection
-		selected_objects = list(context.selected_objects)
-		if selected_objects:
-			if active_object in selected_objects:
-				file_name = active_object.name
-			else:
-				file_name = selected_objects[0].name
-		else:
-			file_name = context.collection.name
-			for obj in context.collection.all_objects:
-				obj.select_set(True)
-		
-		# Filter file name for variables using RenderKit function
-		if replace_variables:
-			file_name = replace_variables(scene, file_name, context)
-		
-		if format != "CSV_TRANSFORMS":
-			# Deselect any non-mesh objects
-			for obj in context.selected_objects:
-				if obj.type not in delivery_object_types:
-					obj.select_set(False)
-		
-############################## START FILE PROCESSING LOOP ##############################
 		
 		try:
+			# Create directory if it doesn't exist yet
+			if not os.path.exists(location):
+				os.makedirs(location, exist_ok = True)
+			
+			# Change the active object and mode only while restoration is guaranteed.
+			if active_object is not None:
+				context.view_layer.objects.active = active_object
+				bpy.ops.object.mode_set(mode = 'OBJECT')
+			
+			# Check if at least one object is selected, if not, convert selected collection into object selection
+			selected_objects = list(context.selected_objects)
+			if selected_objects:
+				if active_object in selected_objects:
+					file_name = active_object.name
+				else:
+					file_name = selected_objects[0].name
+			else:
+				file_name = context.collection.name
+				for obj in context.collection.all_objects:
+					obj.select_set(True)
+			
+			# Filter file name for variables using RenderKit function
+			if replace_variables:
+				file_name = replace_variables(scene, file_name, context)
+			
+			if format != "CSV_TRANSFORMS":
+				# Deselect any non-mesh objects
+				for obj in context.selected_objects:
+					if obj.type not in delivery_object_types:
+						obj.select_set(False)
+			
+############################## START FILE PROCESSING LOOP ##############################
+			
 			# Loop through each of the selected objects
 			# But only set individual selections if file export is set to individual
 			# Otherwise loop once and exit (see the if statement at the very end)
@@ -178,8 +177,6 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 						file_name = replace_variables(scene, file_name, context)
 				
 					# Note to future self; you probably missed the comment block just above. Please stop freaking out. When combined is true the loop is exited after the first export pass. You can stop frantically scrolling for multi-export errors, you'll just get to the end of this section and figure out the solution is already implemented. Again.
-				
-				
 				
 ############################## MESH AND MATERIAL EXPORTS ##############################
 				
@@ -552,8 +549,6 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 #						overwrite_textures = True, # Changed from default
 						relative_paths = True)
 				
-				
-				
 ############################## MESH ONLY EXPORTS ##############################
 				
 				# STL for 3D Printing
@@ -576,8 +571,6 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 						forward_axis = 'Y',
 						up_axis = 'Z',
 						apply_modifiers = True)
-				
-				
 				
 ############################## MESH DATA EXPORTS ##############################
 				
@@ -613,7 +606,7 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 						use_selection = True,
 						batch_mode = 'OFF' if combined else 'OBJECT')
 				
-				# SVG curves
+				# SVG vectors
 				
 				elif format == "SVG_CURVE":
 					run_export(bpy.ops.deliverykit.export_svg_curve, "SVG export failed.",
@@ -621,7 +614,7 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 						tolerance = 0.01,
 						coordinate_scale = 100.0,
 						view_box_mode = 'SCENE_ORIGIN')
-
+				
 				elif format in {"SVG_UV", "SVG_MESH"}:
 					run_export(bpy.ops.deliverykit.export_svg_mesh, "SVG mesh export failed.",
 						filepath = os.path.join(location, safe_file_name(file_name) + file_format),
@@ -631,14 +624,12 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 						coordinate_scale = 100.0,
 						batch_mode = 'OFF')
 			
-			
-			
 ############################## END FILE PROCESSING LOOP ##############################
 			
 				# Interrupt the loop if we're exporting all objects to the same file
 				if combined:
 					break
-			
+		
 		except RuntimeError:
 			return {'CANCELLED'}
 		finally:
@@ -659,7 +650,7 @@ class DELIVERYKIT_PT_delivery(bpy.types.Panel):
 	bl_label = "Delivery"
 	bl_idname = "DELIVERYKIT_PT_delivery"
 	category_preference = "delivery_category"
-
+	
 	@classmethod
 	def poll(cls, context):
 		return True
@@ -768,7 +759,7 @@ class DELIVERYKIT_PT_delivery(bpy.types.Panel):
 			
 			if show_csv:
 				layout.prop(settings, 'csv_position', expand = True)
-
+			
 			if settings.file_type in {"SVG_UV", "SVG_MESH"}:
 				layout.prop(settings, 'svg_merge_islands')
 			
@@ -809,10 +800,10 @@ def register():
 	# Register classes
 	for cls in classes:
 		bpy.utils.register_class(cls)
-
+	
 	# Register panels
 	utility_panel.register_panels(panels)
-
+	
 	# Add keymaps for quick export
 	wm = bpy.context.window_manager
 	kc = wm.keyconfigs.addon
@@ -830,10 +821,10 @@ def unregister():
 	for km, kmi in keymaps:
 		km.keymap_items.remove(kmi)
 	keymaps.clear()
-
+	
 	# Unregister panels
 	utility_panel.unregister_panels(panels)
-
+	
 	# Deregister classes
 	for cls in reversed(classes):
 		bpy.utils.unregister_class(cls)

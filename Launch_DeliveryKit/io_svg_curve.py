@@ -793,39 +793,46 @@ def import_svg(context, filepath):
     tree = ET.parse(filepath)
     root = tree.getroot()
     curve = bpy.data.curves.new(os.path.splitext(os.path.basename(filepath))[0] or "SVG Curves", "CURVE")
-    curve.dimensions = "2D"
-    curve.resolution_u = 24
+    obj = None
+    try:
+        curve.dimensions = "2D"
+        curve.resolution_u = 24
 
-    def local_name(element):
-        return element.tag.rsplit("}", 1)[-1]
+        def local_name(element):
+            return element.tag.rsplit("}", 1)[-1]
 
-    imported = 0
-    for elem in root.iter():
-        name = local_name(elem)
-        if name == "path" and elem.get("d"):
-            for sub in parse_path_data(elem.get("d")):
-                if sub.kind == "POLY":
-                    add_poly_spline(curve, sub.points, sub.cyclic)
-                else:
-                    add_bezier_spline(curve, sub.segments, sub.cyclic)
+        imported = 0
+        for elem in root.iter():
+            name = local_name(elem)
+            if name == "path" and elem.get("d"):
+                for sub in parse_path_data(elem.get("d")):
+                    if sub.kind == "POLY":
+                        add_poly_spline(curve, sub.points, sub.cyclic)
+                    else:
+                        add_bezier_spline(curve, sub.segments, sub.cyclic)
+                    imported += 1
+            elif name in {"polyline", "polygon"}:
+                pts = parse_points_attribute(elem.get("points", ""))
+                add_poly_spline(curve, pts, name == "polygon")
                 imported += 1
-        elif name in {"polyline", "polygon"}:
-            pts = parse_points_attribute(elem.get("points", ""))
-            add_poly_spline(curve, pts, name == "polygon")
-            imported += 1
-        elif name == "line":
-            pts = [svg_to_blender((elem.get("x1", 0), elem.get("y1", 0))), svg_to_blender((elem.get("x2", 0), elem.get("y2", 0)))]
-            add_poly_spline(curve, pts, False)
-            imported += 1
+            elif name == "line":
+                pts = [svg_to_blender((elem.get("x1", 0), elem.get("y1", 0))), svg_to_blender((elem.get("x2", 0), elem.get("y2", 0)))]
+                add_poly_spline(curve, pts, False)
+                imported += 1
 
-    if imported == 0:
-        raise ValueError("No supported SVG path, line, polyline, or polygon elements found")
+        if imported == 0:
+            raise ValueError("No supported SVG path, line, polyline, or polygon elements found")
 
-    obj = bpy.data.objects.new(curve.name, curve)
-    context.collection.objects.link(obj)
-    context.view_layer.objects.active = obj
-    obj.select_set(True)
-    return obj
+        obj = bpy.data.objects.new(curve.name, curve)
+        context.collection.objects.link(obj)
+        context.view_layer.objects.active = obj
+        obj.select_set(True)
+        return obj
+    except Exception:
+        if obj is not None:
+            bpy.data.objects.remove(obj, do_unlink=True)
+        bpy.data.curves.remove(curve)
+        raise
 
 
 class DELIVERYKIT_OT_import_svg_curve(bpy.types.Operator, ImportHelper):

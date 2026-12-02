@@ -103,8 +103,6 @@ def ordered_headers(rows, preferred):
 
 def attribute_specs(mesh):
 	specs = []
-	if not hasattr(mesh, 'attributes') or mesh.attributes is None:
-		return specs
 	for attr in mesh.attributes:
 		if attr.domain != 'POINT' or attr.name.startswith('.') or len(attr.data) == 0:
 			continue
