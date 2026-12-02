@@ -89,6 +89,20 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 					context.view_layer.objects.active = obj
 		
 		def run_export(operator, message, **kwargs):
+			try:
+				rna = operator.get_rna_type()
+				valid_props = set(rna.properties.keys())
+				op_name = rna.identifier
+			except Exception:
+				valid_props = None
+				op_name = str(operator)
+			
+			if valid_props is not None:
+				filtered_out = [key for key in kwargs if key not in valid_props]
+				if filtered_out:
+					print(f"[DeliveryKit] Filtered unsupported arguments for {op_name} ({format}): {', '.join(filtered_out)}")
+					kwargs = {key: value for key, value in kwargs.items() if key in valid_props}
+			
 			result = operator(**kwargs)
 			if 'FINISHED' not in result:
 				raise RuntimeError(message)
