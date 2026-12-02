@@ -23,13 +23,13 @@ DEFAULT_RESOLUTION_U = 8
 DEFAULT_ORDER_U = 4
 MIN_POINT_COUNT = 2
 
-PROP_MARKER = "spline_maker_project"
-PROP_PROJECT_NAME = "spline_maker_project_name"
-PROP_SOURCE_PATH = "spline_maker_source_path"
-PROP_VERSION = "spline_maker_version"
-PROP_CURVE_SMOOTHNESS = "spline_maker_curve_smoothness"
-PROP_ACTION_LEFT = "spline_maker_action_area_left"
-PROP_ACTION_RIGHT = "spline_maker_action_area_right"
+PROP_MARKER = "splinemaker_project"
+PROP_PROJECT_NAME = "splinemaker_project_name"
+PROP_SOURCE_PATH = "splinemaker_source_path"
+PROP_VERSION = "splinemaker_version"
+PROP_CURVE_SMOOTHNESS = "splinemaker_curve_smoothness"
+PROP_ACTION_LEFT = "splinemaker_action_area_left"
+PROP_ACTION_RIGHT = "splinemaker_action_area_right"
 
 
 def spline_to_blender_coords(x: float, y: float, z: float) -> tuple[float, float, float]:
@@ -498,8 +498,8 @@ def _report_messages(operator: Operator, level: set[str], messages: list[str]) -
         operator.report(level, message)
 
 
-class IMPORT_SCENE_OT_spline_maker_json(Operator, ImportHelper):
-    bl_idname = "import_scene.spline_maker_json"
+class DELIVERYKIT_OT_import_splinemaker_json(Operator, ImportHelper):
+    bl_idname = "deliverykit.import_splinemaker_json"
     bl_label = "Import SplineMaker JSON"
     bl_options = {"PRESET", "UNDO"}
 
@@ -574,8 +574,8 @@ class IMPORT_SCENE_OT_spline_maker_json(Operator, ImportHelper):
         return {"FINISHED"}
 
 
-class EXPORT_SCENE_OT_spline_maker_json(Operator, ExportHelper):
-    bl_idname = "export_scene.spline_maker_json"
+class DELIVERYKIT_OT_export_splinemaker_json(Operator, ExportHelper):
+    bl_idname = "deliverykit.export_splinemaker_json"
     bl_label = "Export SplineMaker JSON"
     
     filename_ext = ".json"
@@ -700,11 +700,11 @@ class EXPORT_SCENE_OT_spline_maker_json(Operator, ExportHelper):
 
 
 
-class IO_FH_spline_maker_json(bpy.types.FileHandler):
-    bl_idname = "IO_FH_spline_maker_json"
+class DELIVERYKIT_FH_splinemaker_json(bpy.types.FileHandler):
+    bl_idname = "DELIVERYKIT_FH_splinemaker_json"
     bl_label = "SplineMaker Project"
-    bl_import_operator = IMPORT_SCENE_OT_spline_maker_json.bl_idname
-    bl_export_operator = EXPORT_SCENE_OT_spline_maker_json.bl_idname
+    bl_import_operator = DELIVERYKIT_OT_import_splinemaker_json.bl_idname
+    bl_export_operator = DELIVERYKIT_OT_export_splinemaker_json.bl_idname
     bl_file_extensions = ".json"
 
     @classmethod
@@ -714,22 +714,22 @@ class IO_FH_spline_maker_json(bpy.types.FileHandler):
 
 def menu_func_import(self, _context):
     self.layout.operator(
-        IMPORT_SCENE_OT_spline_maker_json.bl_idname,
+        DELIVERYKIT_OT_import_splinemaker_json.bl_idname,
         text="SplineMaker Project (.json)",
     )
 
 
 def menu_func_export(self, _context):
     self.layout.operator(
-        EXPORT_SCENE_OT_spline_maker_json.bl_idname,
+        DELIVERYKIT_OT_export_splinemaker_json.bl_idname,
         text="SplineMaker Project (.json)",
     )
 
 
 classes = (
-    IMPORT_SCENE_OT_spline_maker_json,
-    EXPORT_SCENE_OT_spline_maker_json,
-    IO_FH_spline_maker_json,
+    DELIVERYKIT_OT_import_splinemaker_json,
+    DELIVERYKIT_OT_export_splinemaker_json,
+    DELIVERYKIT_FH_splinemaker_json,
 )
 
 
@@ -745,7 +745,3 @@ def unregister():
     bpy.types.TOPBAR_MT_file_export.remove(menu_func_export)
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
-
-
-if __name__ == "__main__":
-    register()

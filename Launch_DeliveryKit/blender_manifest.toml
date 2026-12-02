@@ -2,29 +2,24 @@ schema_version = "1.0.0"
 
 id = "Launch_Delivery_Kit"
 name = "Launch Delivery Kit"
-version = "0.1.5"
+version = "0.4.0"
 tagline = "Quickly export selections to a folder in a variety of formats"
 maintainer = "John Einselen <jeinselen@gmail.com>"
 website = "https://github.com/jeinselen/Blender-DeliveryKit"
-type = "add-on"
-
-# https://docs.blender.org/manual/en/dev/advanced/extensions/tags.html
-tags = ["3D View", "Import-Export", "Mesh", "Object", "Pipeline", "Scene"]
-
-blender_version_min = "4.5.0"
-#blender_version_max = "5.9.9"
-
-# https://docs.blender.org/manual/en/dev/advanced/extensions/licenses.html
+support = "https://github.com/jeinselen/Blender-DeliveryKit/issues"
 license = ["SPDX:GPL-3.0-or-later"]
+type = "add-on"
+tags = ["3D View", "Add Curve", "Add Mesh", "Import-Export", "Object", "Pipeline", "Scene", "UV"]
+blender_version_min = "5.2.0"
 
-## Optional: add-ons can list which resources they will require:
-## * files (for access of any filesystem operations)
-## * network (for internet access)
-## * clipboard (to read and/or write the system clipboard)
-## * camera (to capture photos and videos)
-## * microphone (to capture audio)
-##
-## If using network, remember to also check `bpy.app.online_access`
-## https://docs.blender.org/manual/en/dev/advanced/extensions/addons.html#internet-access
 [permissions]
 files = "Accessing directory structure and exporting files"
+
+[build]
+paths_exclude_pattern = [
+	"__pycache__/",
+	"/.git/",
+	"/*.zip",
+	".DS_Store",
+	"**/.DS_Store",
+]

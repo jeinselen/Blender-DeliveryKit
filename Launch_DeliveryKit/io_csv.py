@@ -430,8 +430,8 @@ def position_rows_from_object(context, obj, include_object=False, space='WORLD')
 	return rows
 
 
-class IMPORT_SCENE_OT_csv_data(bpy.types.Operator, ImportHelper):
-	bl_idname = "import_scene.csv_data"
+class DELIVERYKIT_OT_import_csv_data(bpy.types.Operator, ImportHelper):
+	bl_idname = "deliverykit.import_csv_data"
 	bl_label = "Import CSV Data"
 	bl_options = {'PRESET', 'UNDO'}
 
@@ -483,8 +483,8 @@ class IMPORT_SCENE_OT_csv_data(bpy.types.Operator, ImportHelper):
 		return {'FINISHED'}
 
 
-class EXPORT_SCENE_OT_csv_data(bpy.types.Operator, ExportHelper):
-	bl_idname = "export_scene.csv_data"
+class DELIVERYKIT_OT_export_csv_data(bpy.types.Operator, ExportHelper):
+	bl_idname = "deliverykit.export_csv_data"
 	bl_label = "Export CSV Data"
 	bl_options = {'PRESET'}
 
@@ -595,11 +595,11 @@ class EXPORT_SCENE_OT_csv_data(bpy.types.Operator, ExportHelper):
 		return {'FINISHED'}
 
 
-class IO_FH_csv_data(bpy.types.FileHandler):
-	bl_idname = "IO_FH_csv_data"
+class DELIVERYKIT_FH_csv_data(bpy.types.FileHandler):
+	bl_idname = "DELIVERYKIT_FH_csv_data"
 	bl_label = "CSV Data"
-	bl_import_operator = IMPORT_SCENE_OT_csv_data.bl_idname
-	bl_export_operator = EXPORT_SCENE_OT_csv_data.bl_idname
+	bl_import_operator = DELIVERYKIT_OT_import_csv_data.bl_idname
+	bl_export_operator = DELIVERYKIT_OT_export_csv_data.bl_idname
 	bl_file_extensions = ".csv"
 
 	@classmethod
@@ -608,17 +608,17 @@ class IO_FH_csv_data(bpy.types.FileHandler):
 
 
 def menu_func_import(self, context):
-	self.layout.operator(IMPORT_SCENE_OT_csv_data.bl_idname, text="CSV Data (.csv)")
+	self.layout.operator(DELIVERYKIT_OT_import_csv_data.bl_idname, text="CSV Data (.csv)")
 
 
 def menu_func_export(self, context):
-	self.layout.operator(EXPORT_SCENE_OT_csv_data.bl_idname, text="CSV Data (.csv)")
+	self.layout.operator(DELIVERYKIT_OT_export_csv_data.bl_idname, text="CSV Data (.csv)")
 
 
 classes = (
-	IMPORT_SCENE_OT_csv_data,
-	EXPORT_SCENE_OT_csv_data,
-	IO_FH_csv_data,
+	DELIVERYKIT_OT_import_csv_data,
+	DELIVERYKIT_OT_export_csv_data,
+	DELIVERYKIT_FH_csv_data,
 )
 
 
@@ -634,7 +634,3 @@ def unregister():
 	bpy.types.TOPBAR_MT_file_import.remove(menu_func_import)
 	for cls in reversed(classes):
 		bpy.utils.unregister_class(cls)
-
-
-if __name__ == "__main__":
-	register()

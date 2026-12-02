@@ -12,9 +12,9 @@ from . import utility_panel
 # Load Render Kit variable replacement function if installed
 def _get_renderkit_module(context=None):
 	ctx = context or bpy.context
-	# Find the addon module name that ends with "Launch_Render_Kit"
+	# Find the addon module name that ends with "launch_render_kit" or "Launch_Render_Kit"
 	for addon_key in ctx.preferences.addons.keys():
-		if addon_key.endswith("Launch_Render_Kit"):
+		if addon_key.lower().endswith(("launch_render_kit", "launch_renderkit")):
 			try:
 				# Import its render_variables submodule dynamically
 				return importlib.import_module(f"{addon_key}.render_variables")
@@ -23,15 +23,28 @@ def _get_renderkit_module(context=None):
 				break
 	return None
 
-def replaceVariables(scene, string, context=None):
+def replace_variables(scene, string, context=None):
 	rv_mod = _get_renderkit_module(context)
-	if not rv_mod or not hasattr(rv_mod, "replaceVariables"):
+	if not rv_mod:
+		return string
+	replace_fn = getattr(rv_mod, "replace_variables", None) or getattr(rv_mod, "replaceVariables", None)
+	if not replace_fn:
 		return string
 	try:
-		return rv_mod.replaceVariables(scene, string)
+		return replace_fn(scene, string)
 	except Exception as e:
-		print(f"[DeliveryKit] replaceVariables error: {e}")
+		print(f"[DeliveryKit] replace_variables error: {e}")
 		return string
+
+
+
+###########################################################################
+# File name helper
+
+def safe_file_name(name):
+	# Replace characters that are invalid in file names on common platforms
+	cleaned = "".join("_" if char in '\\/:*?"<>|' or ord(char) < 32 else char for char in name).strip()
+	return cleaned or "Untitled"
 
 
 
@@ -50,12 +63,12 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 	
 	def execute(self, context):
 		scene = context.scene
-		settings = scene.delivery_kit_settings
+		settings = scene.deliverykit_settings
 		
 		# Set up local variables
 		location = bpy.path.abspath(settings.file_location)
 		format = settings.file_type
-		file_format = "." + format.lower().split("-")[0] # Get only the characters before a dash to support multiple variations of a single format
+		file_format = "." + format.lower().split("_")[0] # Get only the characters before an underscore to support multiple variations of a single format
 		animation = True if settings.file_animation == "ANIM" else False
 		static = False if animation else True
 		combined = True if settings.file_grouping == "COMBINED" else False
@@ -108,9 +121,14 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 				raise RuntimeError(message)
 			return result
 		
+		# An empty location means the blend file is unsaved and the location is relative to it
+		if not location:
+			self.report({'ERROR'}, "Save the blend file or set an absolute delivery location")
+			return {'CANCELLED'}
+
 		# Create directory if it doesn't exist yet
 		if not os.path.exists(location):
-			os.makedirs(location)
+			os.makedirs(location, exist_ok = True)
 		
 		# Save then override the current mode to OBJECT
 		if active_object is not None:
@@ -129,10 +147,10 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 				obj.select_set(True)
 		
 		# Filter file name for variables using RenderKit function
-		if replaceVariables:
-			file_name = replaceVariables(scene, file_name, context)
+		if replace_variables:
+			file_name = replace_variables(scene, file_name, context)
 		
-		if format != "CSV-2":
+		if format != "CSV_TRANSFORMS":
 			# Deselect any non-mesh objects
 			for obj in context.selected_objects:
 				if obj.type not in delivery_object_types:
@@ -156,8 +174,8 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 					file_name = obj.name
 				
 					# Filter file name for variables using RenderKit function
-					if replaceVariables:
-						file_name = replaceVariables(scene, file_name, context)
+					if replace_variables:
+						file_name = replace_variables(scene, file_name, context)
 				
 					# Note to future self; you probably missed the comment block just above. Please stop freaking out. When combined is true the loop is exited after the first export pass. You can stop frantically scrolling for multi-export errors, you'll just get to the end of this section and figure out the solution is already implemented. Again.
 				
@@ -167,13 +185,13 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 				
 				if "FBX" in format:
 					run_export(bpy.ops.export_scene.fbx, "FBX export failed.",
-						filepath = location + file_name + file_format,
+						filepath = os.path.join(location, safe_file_name(file_name) + file_format),
 						check_existing = False, # Always overwrite existing files
 						use_selection = True,
 						use_active_collection = False, # Collections are converted manually to object selections above
 						
-						axis_forward = '-Z' if format == "FBX-1" else 'X', # Unity or Unreal
-						axis_up = 'Y' if format == "FBX-1" else 'Z', # Unity or Unreal
+						axis_forward = '-Z' if format == "FBX_UNITY" else 'X', # Unity or Unreal
+						axis_up = 'Y' if format == "FBX_UNITY" else 'Z', # Unity or Unreal
 						
 						global_scale = 1.0, # 1.0
 						apply_unit_scale = True,
@@ -214,7 +232,7 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 				# Compressed GLB for ThreeJS
 				elif format == "GLB":
 					run_export(bpy.ops.export_scene.gltf, "GLB export failed.",
-						filepath = location + file_name + file_format,
+						filepath = os.path.join(location, safe_file_name(file_name) + file_format),
 						check_existing = False,
 						export_import_convert_lighting_mode = 'SPEC',
 						export_use_gltfpack = False, # Blender 5.0 fails if this is enabled
@@ -320,7 +338,7 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 				# GLTF export for Godot Engine
 				elif format == "GLTF":
 					run_export(bpy.ops.export_scene.gltf, "GLTF export failed.",
-						filepath = location + file_name + file_format,
+						filepath = os.path.join(location, safe_file_name(file_name) + file_format),
 						
 						# Following settings generated from sample export that may or may not work
 						# Very much early draft, not even WIP
@@ -434,7 +452,7 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 				# OBJ export for Element 3D (likely deprecated soon, I don't think any of us use it anymore)
 				elif format == "OBJ":
 					run_export(bpy.ops.wm.obj_export, "OBJ export failed.",
-						filepath = location + file_name + file_format,
+						filepath = os.path.join(location, safe_file_name(file_name) + file_format),
 						check_existing = False, # Always overwrite existing files
 						export_animation = False,
 						#start_frame = context.scene.frame_start,
@@ -462,7 +480,7 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 				# https://docs.blender.org/api/current/bpy.ops.wm.html#bpy.ops.wm.usd_export
 				elif format == "USDA":
 					run_export(bpy.ops.wm.usd_export, "USDA export failed.",
-						filepath = location + file_name + file_format,
+						filepath = os.path.join(location, safe_file_name(file_name) + file_format),
 						check_existing = False, # Always overwrite existing files
 						
 						selected_objects_only = True, # Only export selected items
@@ -518,7 +536,7 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 				# USDZ for Apple Platforms
 				elif format == "USDZ":
 					run_export(bpy.ops.wm.usd_export, "USDZ export failed.",
-						filepath = location + file_name + file_format,
+						filepath = os.path.join(location, safe_file_name(file_name) + file_format),
 						check_existing = False, # Changed from default
 						# Removed GUI options
 						selected_objects_only = True, # Changed from default
@@ -544,7 +562,7 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 #					output = location + file_name + file_format if combined else location
 					run_export(bpy.ops.wm.stl_export, "STL export failed.",
 #						filepath = output,
-						filepath = location + file_name + file_format,
+						filepath = os.path.join(location, safe_file_name(file_name) + file_format),
 						check_existing = False, # Always overwrites existing files
 						
 						ascii_format = False,
@@ -565,9 +583,9 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 				
 				# CSV for Data Transport
 				
-				elif format == "CSV-1":
-					run_export(bpy.ops.export_scene.csv_data, "No exportable objects found.",
-						filepath = location + file_name + file_format,
+				elif format == "CSV_POINTS":
+					run_export(bpy.ops.deliverykit.export_csv_data, "No exportable objects found.",
+						filepath = os.path.join(location, safe_file_name(file_name) + file_format),
 						mode = 'POINTS',
 						use_selection = True,
 						batch_mode = 'OFF' if combined else 'OBJECT',
@@ -576,9 +594,9 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 						channel_y = 'y',
 						channel_z = 'z')
 				
-				elif format == "CSV-2":
-					run_export(bpy.ops.export_scene.csv_data, "CSV export failed.",
-						filepath = location + file_name + file_format,
+				elif format == "CSV_TRANSFORMS":
+					run_export(bpy.ops.deliverykit.export_csv_data, "CSV export failed.",
+						filepath = os.path.join(location, safe_file_name(file_name) + file_format),
 						mode = 'POSITIONS',
 						use_selection = True,
 						batch_mode = 'OFF' if combined else 'OBJECT',
@@ -590,24 +608,24 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 				# JSON for SplineMaker
 				
 				elif format == "JSON":
-					run_export(bpy.ops.export_scene.spline_maker_json, "SplineMaker JSON export failed.",
-						filepath = location + file_name + file_format,
+					run_export(bpy.ops.deliverykit.export_splinemaker_json, "SplineMaker JSON export failed.",
+						filepath = os.path.join(location, safe_file_name(file_name) + file_format),
 						use_selection = True,
 						batch_mode = 'OFF' if combined else 'OBJECT')
 				
 				# SVG curves
 				
-				elif format == "SVG-CURVE":
-					run_export(bpy.ops.export_curve.svg_bezier_nurbs, "SVG export failed.",
-						filepath = location + file_name + file_format,
+				elif format == "SVG_CURVE":
+					run_export(bpy.ops.deliverykit.export_svg_curve, "SVG export failed.",
+						filepath = os.path.join(location, safe_file_name(file_name) + file_format),
 						tolerance = 0.01,
 						coordinate_scale = 100.0,
 						view_box_mode = 'SCENE_ORIGIN')
 
-				elif format in {"SVG-UV", "SVG-MESH"}:
-					run_export(bpy.ops.export_mesh.svg_vectors, "SVG mesh export failed.",
-						filepath = location + file_name + file_format,
-						source = 'UV' if format == "SVG-UV" else 'MESH',
+				elif format in {"SVG_UV", "SVG_MESH"}:
+					run_export(bpy.ops.deliverykit.export_svg_mesh, "SVG mesh export failed.",
+						filepath = os.path.join(location, safe_file_name(file_name) + file_format),
+						source = 'UV' if format == "SVG_UV" else 'MESH',
 						projection = 'VIEW',
 						merge_islands = settings.svg_merge_islands,
 						coordinate_scale = 100.0,
@@ -654,10 +672,10 @@ class DELIVERYKIT_PT_delivery(bpy.types.Panel):
 	
 	def draw(self, context):
 		try:
-			settings = context.scene.delivery_kit_settings
+			settings = context.scene.deliverykit_settings
 			
 			# Set up variables
-			file_format = "." + settings.file_type.lower().split("-")[0] # Get only the characters before a dash to support multiple variations of a single format
+			file_format = "." + settings.file_type.lower().split("_")[0] # Get only the characters before an underscore to support multiple variations of a single format
 			button_enable = True
 			button_icon = "FILE"
 			button_title = ''
@@ -670,9 +688,9 @@ class DELIVERYKIT_PT_delivery(bpy.types.Panel):
 			# Check if at least one object is selected
 			if context.object and context.object.select_get():
 				# CSV Positions can use any object; CSV Points use evaluated mesh-compatible objects
-				if settings.file_type == "CSV-2":
+				if settings.file_type == "CSV_TRANSFORMS":
 					object_count = len(context.selected_objects)
-				elif settings.file_type == "CSV-1":
+				elif settings.file_type == "CSV_POINTS":
 					object_count = len([obj for obj in context.selected_objects if obj.type in delivery_object_types])
 				
 				# Geometry: count only supported meshes and curves that are not hidden
@@ -700,9 +718,9 @@ class DELIVERYKIT_PT_delivery(bpy.types.Panel):
 			# Active collection fallback
 			else:
 				# CSV Positions can use any object; CSV Points use evaluated mesh-compatible objects
-				if settings.file_type == "CSV-2":
+				if settings.file_type == "CSV_TRANSFORMS":
 					object_count = len(context.collection.all_objects)
-				elif settings.file_type == "CSV-1":
+				elif settings.file_type == "CSV_POINTS":
 					object_count = len([obj for obj in context.collection.all_objects if obj.type in delivery_object_types])
 				# Geometry: count only supported data types (mesh, curve, etcetera) for everything else
 				else:
@@ -722,7 +740,7 @@ class DELIVERYKIT_PT_delivery(bpy.types.Panel):
 			if object_count == 0:
 				button_enable = False
 				button_icon = "X"
-				if settings.file_type == "CSV-2":
+				if settings.file_type == "CSV_TRANSFORMS":
 					button_title = "Select item"
 				else:
 					button_title = "Select mesh"
@@ -731,7 +749,7 @@ class DELIVERYKIT_PT_delivery(bpy.types.Panel):
 			if settings.file_type in ("USDA", "USDZ"):
 				show_anim = True
 			
-			if settings.file_type == "CSV-2":
+			if settings.file_type == "CSV_TRANSFORMS":
 				show_group = True
 				show_csv = True
 			
@@ -751,7 +769,7 @@ class DELIVERYKIT_PT_delivery(bpy.types.Panel):
 			if show_csv:
 				layout.prop(settings, 'csv_position', expand = True)
 
-			if settings.file_type in {"SVG-UV", "SVG-MESH"}:
+			if settings.file_type in {"SVG_UV", "SVG_MESH"}:
 				layout.prop(settings, 'svg_merge_islands')
 			
 			if button_enable:
@@ -799,15 +817,11 @@ def register():
 	wm = bpy.context.window_manager
 	kc = wm.keyconfigs.addon
 	if kc:
-		# Global export
-		km = wm.keyconfigs.addon.keymaps.new(name='Window')
-		kmi = km.keymap_items.new(DELIVERYKIT_OT_output.bl_idname, 'E', 'PRESS', oskey=True, alt=True, shift=True)
-		keymaps.append((km, kmi))
-		
-		# 3D View export
-		km = wm.keyconfigs.addon.keymaps.new(name='3D View', space_type='VIEW_3D')
-		kmi = km.keymap_items.new(DELIVERYKIT_OT_output.bl_idname, 'E', 'PRESS', oskey=True, alt=True, shift=True)
-		keymaps.append((km, kmi))
+		# Global export: Cmd (macOS) or Ctrl + Shift + Alt + E
+		km = kc.keymaps.new(name='Window')
+		for modifiers in ({'oskey': True}, {'ctrl': True}):
+			kmi = km.keymap_items.new(DELIVERYKIT_OT_output.bl_idname, 'E', 'PRESS', alt=True, shift=True, **modifiers)
+			keymaps.append((km, kmi))
 
 
 
@@ -823,14 +837,3 @@ def unregister():
 	# Deregister classes
 	for cls in reversed(classes):
 		bpy.utils.unregister_class(cls)
-
-
-
-if __name__ == "__main__":
-	try:
-		unregister()
-	except Exception:
-		pass
-	register()
-	
-	

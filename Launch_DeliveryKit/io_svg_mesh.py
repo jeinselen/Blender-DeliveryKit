@@ -557,9 +557,9 @@ def export_svg_vectors(context, filepath, objects, source="MESH", projection="XY
     ET.ElementTree(root).write(filepath, encoding="utf-8", xml_declaration=True)
 
 
-class IMPORT_MESH_OT_svg_vectors(bpy.types.Operator, ImportHelper):
-    bl_idname = "import_mesh.svg_vectors"
-    bl_label = "SVG as Mesh"
+class DELIVERYKIT_OT_import_svg_mesh(bpy.types.Operator, ImportHelper):
+    bl_idname = "deliverykit.import_svg_mesh"
+    bl_label = "Import SVG as Mesh"
     bl_options = {"PRESET", "UNDO"}
     filename_ext = ".svg"
     filter_glob: bpy.props.StringProperty(default="*.svg", options={"HIDDEN"})
@@ -604,9 +604,9 @@ class IMPORT_MESH_OT_svg_vectors(bpy.types.Operator, ImportHelper):
         return {"FINISHED"}
 
 
-class EXPORT_MESH_OT_svg_vectors(bpy.types.Operator, ExportHelper):
-    bl_idname = "export_mesh.svg_vectors"
-    bl_label = "Mesh or UV as SVG"
+class DELIVERYKIT_OT_export_svg_mesh(bpy.types.Operator, ExportHelper):
+    bl_idname = "deliverykit.export_svg_mesh"
+    bl_label = "Export Mesh or UV as SVG"
     bl_options = {"PRESET"}
     filename_ext = ".svg"
     filter_glob: bpy.props.StringProperty(default="*.svg", options={"HIDDEN"})
@@ -665,11 +665,11 @@ class EXPORT_MESH_OT_svg_vectors(bpy.types.Operator, ExportHelper):
         return {"FINISHED"}
 
 
-class IO_FH_svg_vectors(bpy.types.FileHandler):
-    bl_idname = "IO_FH_svg_vectors"
+class DELIVERYKIT_FH_svg_mesh(bpy.types.FileHandler):
+    bl_idname = "DELIVERYKIT_FH_svg_mesh"
     bl_label = "SVG Mesh / UV"
-    bl_import_operator = IMPORT_MESH_OT_svg_vectors.bl_idname
-    bl_export_operator = EXPORT_MESH_OT_svg_vectors.bl_idname
+    bl_import_operator = DELIVERYKIT_OT_import_svg_mesh.bl_idname
+    bl_export_operator = DELIVERYKIT_OT_export_svg_mesh.bl_idname
     bl_file_extensions = ".svg"
 
     @classmethod
@@ -678,18 +678,18 @@ class IO_FH_svg_vectors(bpy.types.FileHandler):
 
 
 classes = (
-    IMPORT_MESH_OT_svg_vectors,
-    EXPORT_MESH_OT_svg_vectors,
-    IO_FH_svg_vectors,
+    DELIVERYKIT_OT_import_svg_mesh,
+    DELIVERYKIT_OT_export_svg_mesh,
+    DELIVERYKIT_FH_svg_mesh,
 )
 
 
 def import_menu(self, context):
-    self.layout.operator(IMPORT_MESH_OT_svg_vectors.bl_idname, text="Scalable Vector Graphics as Mesh (.svg)")
+    self.layout.operator(DELIVERYKIT_OT_import_svg_mesh.bl_idname, text="SVG Mesh (.svg)")
 
 
 def export_menu(self, context):
-    self.layout.operator(EXPORT_MESH_OT_svg_vectors.bl_idname, text="Mesh or UV Layout (.svg)")
+    self.layout.operator(DELIVERYKIT_OT_export_svg_mesh.bl_idname, text="SVG Mesh or UV (.svg)")
 
 
 def register():

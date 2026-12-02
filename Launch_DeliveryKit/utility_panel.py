@@ -6,13 +6,17 @@ import bpy
 # reloading the extension.
 #
 # Each panel class must define "category_preference", the name of the string property
-# in DeliveryKitPreferences that holds its tab category.
+# in DELIVERYKIT_AP_preferences that holds its tab category.
 
 def register_panel(cls, context=None):
 	# Unregister first, allowing the category of an already visible panel to be replaced
 	unregister_panel(cls)
 	ctx = context or bpy.context
-	category = getattr(ctx.preferences.addons[__package__].preferences, cls.category_preference, "")
+	# The add-on entry may not exist yet when registering via the command line or a scripted enable
+	try:
+		category = getattr(ctx.preferences.addons[__package__].preferences, cls.category_preference, "")
+	except KeyError:
+		category = getattr(cls, "bl_category", "")
 	if len(category) > 0:
 		cls.bl_category = category
 		bpy.utils.register_class(cls)

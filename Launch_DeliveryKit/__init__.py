@@ -6,6 +6,7 @@ from . import io_csv
 from . import io_svg_curve
 from . import io_svg_mesh
 from . import io_splinemaker
+from . import utility_migration
 from . import utility_panel
 
 
@@ -13,7 +14,7 @@ from . import utility_panel
 ###########################################################################
 # Global user preferences and UI rendering class
 
-class DeliveryKitPreferences(bpy.types.AddonPreferences):
+class DELIVERYKIT_AP_preferences(bpy.types.AddonPreferences):
 	bl_idname = __package__
 	
 	########## Delivery Panel Location ##########
@@ -46,13 +47,13 @@ class DeliveryKitPreferences(bpy.types.AddonPreferences):
 ###########################################################################
 # Local project settings
 
-class DeliveryKitSettings(bpy.types.PropertyGroup):
+class DELIVERYKIT_PG_settings(bpy.types.PropertyGroup):
 	file_type: bpy.props.EnumProperty(
 		name = 'Pipeline',
 		description = 'Sets the format for delivery output',
 		items = [
-			('FBX-1', 'FBX — Unity 3D', 'Export FBX binary file for Unity 3D'),
-			('FBX-2', 'FBX — Unreal Engine', 'Export FBX binary file for Unreal Engine'),
+			('FBX_UNITY', 'FBX — Unity 3D', 'Export FBX binary file for Unity 3D'),
+			('FBX_UNREAL', 'FBX — Unreal Engine', 'Export FBX binary file for Unreal Engine'),
 			('GLB', 'GLB — ThreeJS', 'Export GLTF compressed binary file for ThreeJS'),
 			('GLTF', 'GLTF — Godot Engine', 'Export GLTF file for Godot Engine'),
 			('OBJ', 'OBJ — Element3D', 'Export OBJ file for VideoCopilot Element 3D'),
@@ -61,14 +62,14 @@ class DeliveryKitSettings(bpy.types.PropertyGroup):
 			(None),
 			('STL', 'STL — 3D Printing', 'Export individual STL file of each selected object for 3D printing'),
 			(None),
-			('CSV-1', 'CSV — Points', 'Export vertex positions as CSV data'),
-			('CSV-2', 'CSV — Transforms', 'Export object transforms over time as CSV data'),
+			('CSV_POINTS', 'CSV — Points', 'Export vertex positions as CSV data'),
+			('CSV_TRANSFORMS', 'CSV — Transforms', 'Export object transforms over time as CSV data'),
 			('JSON', 'JSON — SplineMaker', 'Export SplineMaker curve data as JSON'),
-			('SVG-CURVE', 'SVG — Curve', 'Export Bézier, NURBS, and poly line curve objects as 2D vectors'),
-			('SVG-MESH', 'SVG — Mesh', 'Export evaluated meshes using the active 3D view'),
-			('SVG-UV', 'SVG — UV', 'Export active UV maps from evaluated meshes')
+			('SVG_CURVE', 'SVG — Curve', 'Export Bézier, NURBS, and poly line curve objects as 2D vectors'),
+			('SVG_MESH', 'SVG — Mesh', 'Export evaluated meshes using the active 3D view'),
+			('SVG_UV', 'SVG — UV', 'Export active UV maps from evaluated meshes')
 			],
-		default = 'FBX-1')
+		default = 'FBX_UNITY')
 	file_location: bpy.props.StringProperty(
 		name = "Delivery Location",
 		description = "Delivery location for all exported files",
@@ -114,9 +115,10 @@ class DeliveryKitSettings(bpy.types.PropertyGroup):
 # •Registration function
 # •Unregistration function
 
-classes = (DeliveryKitPreferences, DeliveryKitSettings,)
 
-keymaps = []
+
+
+classes = (DELIVERYKIT_AP_preferences, DELIVERYKIT_PG_settings,)
 
 
 
@@ -126,7 +128,10 @@ def register():
 		bpy.utils.register_class(cls)
 
 	# Add extension settings reference
-	bpy.types.Scene.delivery_kit_settings = bpy.props.PointerProperty(type=DeliveryKitSettings)
+	bpy.types.Scene.deliverykit_settings = bpy.props.PointerProperty(type=DELIVERYKIT_PG_settings)
+
+	# Migrate settings saved by earlier versions
+	utility_migration.register()
 
 	# Register Sub Modules
 	delivery_panel.register()
@@ -138,10 +143,8 @@ def register():
 
 
 def unregister():
-	# Remove keymaps
-	for km, kmi in keymaps:
-		km.keymap_items.remove(kmi)
-	keymaps.clear()
+	# Remove migration support
+	utility_migration.unregister()
 
 	# Remove Sub Modules
 	io_splinemaker.unregister()
@@ -151,14 +154,8 @@ def unregister():
 	delivery_panel.unregister()
 
 	# Remove extension settings reference
-	del bpy.types.Scene.delivery_kit_settings
+	del bpy.types.Scene.deliverykit_settings
 
 	# Deregister classes
 	for cls in reversed(classes):
 		bpy.utils.unregister_class(cls)
-
-
-
-if __name__ == "__main__":
-	register()
-	

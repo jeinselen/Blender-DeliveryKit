@@ -314,8 +314,8 @@ def active_curve_objects(context):
     return curves
 
 
-class CURVE_OT_derive_bezier_from_nurbs(bpy.types.Operator):
-    bl_idname = "curve.derive_bezier_from_nurbs"
+class DELIVERYKIT_OT_derive_bezier_from_nurbs(bpy.types.Operator):
+    bl_idname = "deliverykit.derive_bezier_from_nurbs"
     bl_label = "Derive Bezier from NURBS"
     bl_description = "Replace NURBS splines with sparse Bezier splines while preserving the evaluated curve shape"
     bl_options = {"REGISTER", "UNDO"}
@@ -354,8 +354,8 @@ class CURVE_OT_derive_bezier_from_nurbs(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class CURVE_OT_derive_nurbs_from_bezier(bpy.types.Operator):
-    bl_idname = "curve.derive_nurbs_from_bezier"
+class DELIVERYKIT_OT_derive_nurbs_from_bezier(bpy.types.Operator):
+    bl_idname = "deliverykit.derive_nurbs_from_bezier"
     bl_label = "Derive NURBS from Bezier"
     bl_description = "Replace Bezier splines with exact cubic NURBS segments"
     bl_options = {"REGISTER", "UNDO"}
@@ -476,9 +476,9 @@ def export_svg(filepath, objects, tolerance=0.01, coordinate_scale=100.0, view_b
     ET.ElementTree(root).write(filepath, encoding="utf-8", xml_declaration=True)
 
 
-class EXPORT_CURVE_OT_svg_bezier_nurbs(bpy.types.Operator, ExportHelper):
-    bl_idname = "export_curve.svg_bezier_nurbs"
-    bl_label = "NURBS/Bezier Curves as SVG"
+class DELIVERYKIT_OT_export_svg_curve(bpy.types.Operator, ExportHelper):
+    bl_idname = "deliverykit.export_svg_curve"
+    bl_label = "Export SVG Curves"
     bl_options = {"PRESET"}
 
     filename_ext = ".svg"
@@ -828,9 +828,9 @@ def import_svg(context, filepath):
     return obj
 
 
-class IMPORT_CURVE_OT_svg_bezier_nurbs(bpy.types.Operator, ImportHelper):
-    bl_idname = "import_curve.svg_bezier_nurbs"
-    bl_label = "SVG as Blender Curves"
+class DELIVERYKIT_OT_import_svg_curve(bpy.types.Operator, ImportHelper):
+    bl_idname = "deliverykit.import_svg_curve"
+    bl_label = "Import SVG Curves"
     bl_options = {"PRESET", "UNDO"}
 
     filename_ext = ".svg"
@@ -864,11 +864,11 @@ class IMPORT_CURVE_OT_svg_bezier_nurbs(bpy.types.Operator, ImportHelper):
         return {"FINISHED"}
 
 
-class IO_FH_svg_bezier_nurbs(bpy.types.FileHandler):
-    bl_idname = "IO_FH_svg_bezier_nurbs"
-    bl_label = "NURBS/Bezier Curves"
-    bl_import_operator = IMPORT_CURVE_OT_svg_bezier_nurbs.bl_idname
-    bl_export_operator = EXPORT_CURVE_OT_svg_bezier_nurbs.bl_idname
+class DELIVERYKIT_FH_svg_curve(bpy.types.FileHandler):
+    bl_idname = "DELIVERYKIT_FH_svg_curve"
+    bl_label = "SVG Curves"
+    bl_import_operator = DELIVERYKIT_OT_import_svg_curve.bl_idname
+    bl_export_operator = DELIVERYKIT_OT_export_svg_curve.bl_idname
     bl_file_extensions = ".svg"
 
     @classmethod
@@ -877,26 +877,26 @@ class IO_FH_svg_bezier_nurbs(bpy.types.FileHandler):
 
 
 classes = (
-    CURVE_OT_derive_bezier_from_nurbs,
-    CURVE_OT_derive_nurbs_from_bezier,
-    EXPORT_CURVE_OT_svg_bezier_nurbs,
-    IMPORT_CURVE_OT_svg_bezier_nurbs,
-    IO_FH_svg_bezier_nurbs,
+    DELIVERYKIT_OT_derive_bezier_from_nurbs,
+    DELIVERYKIT_OT_derive_nurbs_from_bezier,
+    DELIVERYKIT_OT_export_svg_curve,
+    DELIVERYKIT_OT_import_svg_curve,
+    DELIVERYKIT_FH_svg_curve,
 )
 
 
 def curve_edit_menu(self, context):
     self.layout.separator()
-    self.layout.operator(CURVE_OT_derive_bezier_from_nurbs.bl_idname)
-    self.layout.operator(CURVE_OT_derive_nurbs_from_bezier.bl_idname)
+    self.layout.operator(DELIVERYKIT_OT_derive_bezier_from_nurbs.bl_idname)
+    self.layout.operator(DELIVERYKIT_OT_derive_nurbs_from_bezier.bl_idname)
 
 
 def export_menu(self, context):
-    self.layout.operator(EXPORT_CURVE_OT_svg_bezier_nurbs.bl_idname, text="NURBS/Bezier Curves (.svg)")
+    self.layout.operator(DELIVERYKIT_OT_export_svg_curve.bl_idname, text="SVG Curves (.svg)")
 
 
 def import_menu(self, context):
-    self.layout.operator(IMPORT_CURVE_OT_svg_bezier_nurbs.bl_idname, text="SVG as Blender Curves (.svg)")
+    self.layout.operator(DELIVERYKIT_OT_import_svg_curve.bl_idname, text="SVG Curves (.svg)")
 
 
 def register():
@@ -913,7 +913,3 @@ def unregister():
     bpy.types.VIEW3D_MT_edit_curve.remove(curve_edit_menu)
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
-
-
-if __name__ == "__main__":
-    register()
