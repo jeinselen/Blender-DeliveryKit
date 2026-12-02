@@ -19,7 +19,7 @@ class DeliveryKitPreferences(bpy.types.AddonPreferences):
 	########## Delivery Panel Location ##########
 	
 	def update_delivery_category(self, context):
-		utility_panel.register_panels(delivery_panel.panels)
+		utility_panel.register_panels(delivery_panel.panels, context)
 	
 	delivery_category: bpy.props.StringProperty(
 		name="3D View",

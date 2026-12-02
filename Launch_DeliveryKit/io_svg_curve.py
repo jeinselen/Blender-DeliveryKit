@@ -787,7 +787,7 @@ def parse_points_attribute(text):
     return [svg_to_blender((nums[i], nums[i + 1])) for i in range(0, len(nums) - 1, 2)]
 
 
-def import_svg(filepath):
+def import_svg(context, filepath):
     tree = ET.parse(filepath)
     root = tree.getroot()
     curve = bpy.data.curves.new(os.path.splitext(os.path.basename(filepath))[0] or "SVG Curves", "CURVE")
@@ -820,8 +820,8 @@ def import_svg(filepath):
         raise ValueError("No supported SVG path, line, polyline, or polygon elements found")
 
     obj = bpy.data.objects.new(curve.name, curve)
-    bpy.context.collection.objects.link(obj)
-    bpy.context.view_layer.objects.active = obj
+    context.collection.objects.link(obj)
+    context.view_layer.objects.active = obj
     obj.select_set(True)
     return obj
 

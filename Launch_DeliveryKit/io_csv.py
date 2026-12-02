@@ -338,12 +338,12 @@ def row_frame(row, fallback):
 	return int(value) if value is not None else fallback
 
 
-def ensure_empty(name):
+def ensure_empty(context, name):
 	obj = bpy.data.objects.get(name)
 	if obj is not None:
 		return obj
 	obj = bpy.data.objects.new(name, None)
-	bpy.context.collection.objects.link(obj)
+	context.collection.objects.link(obj)
 	return obj
 
 
@@ -374,7 +374,7 @@ def import_position_rows(context, rows, default_name):
 	next_frames = {}
 	for row in rows:
 		obj_name = position_object_name(row, default_name)
-		obj = targets.setdefault(obj_name, ensure_empty(obj_name))
+		obj = targets.setdefault(obj_name, ensure_empty(context, obj_name))
 		fallback = next_frames.setdefault(obj_name, context.scene.frame_start)
 		frame = row_frame(row, fallback)
 		if apply_position_row(context, obj, row, frame):

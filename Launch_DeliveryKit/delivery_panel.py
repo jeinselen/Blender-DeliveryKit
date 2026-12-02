@@ -10,9 +10,10 @@ from . import utility_panel
 # Render Kit variables support
 
 # Load Render Kit variable replacement function if installed
-def _get_renderkit_module():
+def _get_renderkit_module(context=None):
+	ctx = context or bpy.context
 	# Find the addon module name that ends with "Launch_Render_Kit"
-	for addon_key in bpy.context.preferences.addons.keys():
+	for addon_key in ctx.preferences.addons.keys():
 		if addon_key.endswith("Launch_Render_Kit"):
 			try:
 				# Import its render_variables submodule dynamically
@@ -22,8 +23,8 @@ def _get_renderkit_module():
 				break
 	return None
 
-def replaceVariables(scene, string):
-	rv_mod = _get_renderkit_module()
+def replaceVariables(scene, string, context=None):
+	rv_mod = _get_renderkit_module(context)
 	if not rv_mod or not hasattr(rv_mod, "replaceVariables"):
 		return string
 	try:
@@ -58,19 +59,19 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 		animation = True if settings.file_animation == "ANIM" else False
 		static = False if animation else True
 		combined = True if settings.file_grouping == "COMBINED" else False
-		original_selection = list(bpy.context.selected_objects)
+		original_selection = list(context.selected_objects)
 		original_selection_names = [obj.name for obj in original_selection]
-		original_active_object = bpy.context.active_object
+		original_active_object = context.active_object
 		original_active_name = original_active_object.name if original_active_object else ""
 		active_object = original_active_object
 		if original_selection and active_object not in original_selection:
 			active_object = original_selection[0]
-			bpy.context.view_layer.objects.active = active_object
+			context.view_layer.objects.active = active_object
 		active_object_name = active_object.name if active_object else ""
 		object_mode = active_object.mode if active_object is not None else None
 		
 		def restore_export_state():
-			for obj in list(bpy.context.selected_objects):
+			for obj in list(context.selected_objects):
 				obj.select_set(False)
 			for obj_name in original_selection_names:
 				obj = bpy.data.objects.get(obj_name)
@@ -79,13 +80,13 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 			if active_object_name and object_mode:
 				obj = bpy.data.objects.get(active_object_name)
 				if obj is not None:
-					bpy.context.view_layer.objects.active = obj
+					context.view_layer.objects.active = obj
 					if obj.mode != object_mode:
 						bpy.ops.object.mode_set(mode = object_mode)
 			if original_active_name:
 				obj = bpy.data.objects.get(original_active_name)
 				if obj is not None:
-					bpy.context.view_layer.objects.active = obj
+					context.view_layer.objects.active = obj
 		
 		def run_export(operator, message, **kwargs):
 			result = operator(**kwargs)
@@ -102,24 +103,24 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 			bpy.ops.object.mode_set(mode = 'OBJECT')
 		
 		# Check if at least one object is selected, if not, convert selected collection into object selection
-		selected_objects = list(bpy.context.selected_objects)
+		selected_objects = list(context.selected_objects)
 		if selected_objects:
 			if active_object in selected_objects:
 				file_name = active_object.name
 			else:
 				file_name = selected_objects[0].name
 		else:
-			file_name = bpy.context.collection.name
-			for obj in bpy.context.collection.all_objects:
+			file_name = context.collection.name
+			for obj in context.collection.all_objects:
 				obj.select_set(True)
 		
 		# Filter file name for variables using RenderKit function
 		if replaceVariables:
-			file_name = replaceVariables(scene, file_name)
+			file_name = replaceVariables(scene, file_name, context)
 		
 		if format != "CSV-2":
 			# Deselect any non-mesh objects
-			for obj in bpy.context.selected_objects:
+			for obj in context.selected_objects:
 				if obj.type not in delivery_object_types:
 					obj.select_set(False)
 		
@@ -129,20 +130,20 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 			# Loop through each of the selected objects
 			# But only set individual selections if file export is set to individual
 			# Otherwise loop once and exit (see the if statement at the very end)
-			for obj in list(bpy.context.selected_objects):
+			for obj in list(context.selected_objects):
 				if not combined:
 					# deselect everything
-					for selobj in list(bpy.context.selected_objects):
+					for selobj in list(context.selected_objects):
 						selobj.select_set(False)
 					# select individual object
 					obj.select_set(True)
-					bpy.context.view_layer.objects.active = obj
-					bpy.context.view_layer.update()
+					context.view_layer.objects.active = obj
+					context.view_layer.update()
 					file_name = obj.name
 				
 					# Filter file name for variables using RenderKit function
 					if replaceVariables:
-						file_name = replaceVariables(scene, file_name)
+						file_name = replaceVariables(scene, file_name, context)
 				
 					# Note to future self; you probably missed the comment block just above. Please stop freaking out. When combined is true the loop is exited after the first export pass. You can stop frantically scrolling for multi-export errors, you'll just get to the end of this section and figure out the solution is already implemented. Again.
 				
@@ -422,8 +423,8 @@ class DELIVERYKIT_OT_output(bpy.types.Operator):
 						filepath = location + file_name + file_format,
 						check_existing = False, # Always overwrite existing files
 						export_animation = False,
-						#start_frame = bpy.context.scene.frame_start,
-						#end_frame = bpy.context.scene.frame_end,
+						#start_frame = context.scene.frame_start,
+						#end_frame = context.scene.frame_end,
 						forward_axis = 'NEGATIVE_Z',
 						up_axis = 'Y',
 						global_scale = 100.0,
@@ -653,29 +654,29 @@ class DELIVERYKIT_PT_delivery(bpy.types.Panel):
 			object_count = 0
 			
 			# Check if at least one object is selected
-			if bpy.context.object and bpy.context.object.select_get():
+			if context.object and context.object.select_get():
 				# CSV Positions can use any object; CSV Points use evaluated mesh-compatible objects
 				if settings.file_type == "CSV-2":
-					object_count = len(bpy.context.selected_objects)
+					object_count = len(context.selected_objects)
 				elif settings.file_type == "CSV-1":
-					object_count = len([obj for obj in bpy.context.selected_objects if obj.type in delivery_object_types])
+					object_count = len([obj for obj in context.selected_objects if obj.type in delivery_object_types])
 				
 				# Geometry: count only supported meshes and curves that are not hidden
 				else:
-					object_count = len([obj for obj in bpy.context.selected_objects if obj.type in delivery_object_types])
+					object_count = len([obj for obj in context.selected_objects if obj.type in delivery_object_types])
 				
 				
 				
 				# Button title
 				if object_count > 1 and settings.file_grouping == "COMBINED":
-					button_title = bpy.context.active_object.name + file_format
+					button_title = context.active_object.name + file_format
 				elif object_count == 1:
-					if bpy.context.active_object.type not in delivery_object_types and settings.file_grouping == "INDIVIDUAL":
-						for obj in bpy.context.selected_objects:
+					if context.active_object.type not in delivery_object_types and settings.file_grouping == "INDIVIDUAL":
+						for obj in context.selected_objects:
 							if obj.type in delivery_object_types:
 								button_title = obj.name + file_format
 					else:
-						button_title = bpy.context.active_object.name + file_format
+						button_title = context.active_object.name + file_format
 				else:
 					button_title = str(object_count) + " files"
 				
@@ -686,16 +687,16 @@ class DELIVERYKIT_PT_delivery(bpy.types.Panel):
 			else:
 				# CSV Positions can use any object; CSV Points use evaluated mesh-compatible objects
 				if settings.file_type == "CSV-2":
-					object_count = len(bpy.context.collection.all_objects)
+					object_count = len(context.collection.all_objects)
 				elif settings.file_type == "CSV-1":
-					object_count = len([obj for obj in bpy.context.collection.all_objects if obj.type in delivery_object_types])
+					object_count = len([obj for obj in context.collection.all_objects if obj.type in delivery_object_types])
 				# Geometry: count only supported data types (mesh, curve, etcetera) for everything else
 				else:
-					object_count = len([obj for obj in bpy.context.collection.all_objects if obj.type in delivery_object_types])
+					object_count = len([obj for obj in context.collection.all_objects if obj.type in delivery_object_types])
 				
 				# Button title
 				if settings.file_grouping == "COMBINED":
-					button_title = bpy.context.collection.name + file_format
+					button_title = context.collection.name + file_format
 				else:
 					button_title = str(object_count) + " files"
 				
