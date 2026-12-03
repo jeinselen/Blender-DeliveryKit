@@ -9,11 +9,12 @@ import bpy
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, StringProperty
 from bpy.types import Operator
 from bpy_extras.io_utils import ExportHelper, ImportHelper, poll_file_object_drop
+from mathutils import Vector
 
 try:
-    from .io_common import EXPORT_BATCH_MODES, export_objects, object_export_path
+    from .utility_io import CURVE_SPACES, EXPORT_BATCH_MODES, export_curve_data, export_objects, invoke_import, object_export_path, remove_imported
 except ImportError:
-    from io_common import EXPORT_BATCH_MODES, export_objects, object_export_path
+    from utility_io import CURVE_SPACES, EXPORT_BATCH_MODES, export_curve_data, export_objects, invoke_import, object_export_path, remove_imported
 
 DEFAULT_OBJECT_NAME = "SplineMakerCurves"
 DEFAULT_PROJECT_VERSION = 1
@@ -208,6 +209,7 @@ def save_project(filepath: str, project: SplineMakerProject) -> None:
             {
                 "cyclic": bool(spline.cyclic),
                 "order_u": clamp_order(spline.order_u, len(spline.points)),
+                "resolution_u": max(1, int(spline.resolution_u)),
                 "points": [
                     {
                         "x": float(point.x),
@@ -387,6 +389,9 @@ def project_from_curve_objects(
     curve_smoothness: float | None = None,
     action_area_left: float | None = None,
     action_area_right: float | None = None,
+    depsgraph: bpy.types.Depsgraph | None = None,
+    space: str = "OBJECT",
+    use_modifiers: bool = False,
 ) -> tuple[SplineMakerProject, list[str]]:
     if not curve_objects:
         raise ValueError("No curve objects were provided for export")
@@ -434,45 +439,49 @@ def project_from_curve_objects(
             warnings.append(f"Object '{curve_object.name}' is not a curve and was skipped")
             continue
         
-        for spline_index, spline in enumerate(curve_object.data.splines):
-            if spline.type != "NURBS":
-                warnings.append(
-                    f"Object '{curve_object.name}' spline {spline_index} is not NURBS and was skipped"
-                )
-                continue
-            
-            if len(spline.points) < MIN_POINT_COUNT:
-                warnings.append(
-                    f"Object '{curve_object.name}' spline {spline_index} has too few points and was skipped"
-                )
-                continue
-            
-            points: list[SplineMakerPoint] = []
-            for point in spline.points:
-                blender_x, blender_y, blender_z, w = point.co
-                spline_x, spline_y, spline_z = blender_to_spline_coords(
-                    blender_x,
-                    blender_y,
-                    blender_z,
-                )
-                points.append(
-                    SplineMakerPoint(
-                        x=spline_x,
-                        y=spline_y,
-                        z=spline_z,
-                        size=max(0.001, float(point.radius)),
-                        weight=max(0.001, float(w)),
+        matrix = curve_object.matrix_world if space == "WORLD" else None
+        with export_curve_data(curve_object, depsgraph, use_modifiers) as curve_data:
+            for spline_index, spline in enumerate(curve_data.splines):
+                if spline.type != "NURBS":
+                    warnings.append(
+                        f"Object '{curve_object.name}' spline {spline_index} is not NURBS and was skipped"
+                    )
+                    continue
+                
+                if len(spline.points) < MIN_POINT_COUNT:
+                    warnings.append(
+                        f"Object '{curve_object.name}' spline {spline_index} has too few points and was skipped"
+                    )
+                    continue
+                
+                points: list[SplineMakerPoint] = []
+                for point in spline.points:
+                    blender_x, blender_y, blender_z, w = point.co
+                    if matrix is not None:
+                        blender_x, blender_y, blender_z = matrix @ Vector((blender_x, blender_y, blender_z))
+                    spline_x, spline_y, spline_z = blender_to_spline_coords(
+                        blender_x,
+                        blender_y,
+                        blender_z,
+                    )
+                    points.append(
+                        SplineMakerPoint(
+                            x=spline_x,
+                            y=spline_y,
+                            z=spline_z,
+                            size=max(0.001, float(point.radius)),
+                            weight=max(0.001, float(w)),
+                        )
+                    )
+                
+                project.splines.append(
+                    SplineMakerSpline(
+                        points=points,
+                        cyclic=bool(spline.use_cyclic_u),
+                        order_u=clamp_order(int(spline.order_u), len(points)),
+                        resolution_u=max(1, int(spline.resolution_u)),
                     )
                 )
-            
-            project.splines.append(
-                SplineMakerSpline(
-                    points=points,
-                    cyclic=bool(spline.use_cyclic_u),
-                    order_u=clamp_order(int(spline.order_u), len(points)),
-                    resolution_u=max(1, int(spline.resolution_u)),
-                )
-            )
     
     return project, warnings
 
@@ -501,7 +510,7 @@ def _report_messages(operator: Operator, level: set[str], messages: list[str]) -
 class DELIVERYKIT_OT_import_splinemaker_json(Operator, ImportHelper):
     bl_idname = "deliverykit.import_splinemaker_json"
     bl_label = "Import SplineMaker JSON"
-    bl_options = {"PRESET", "UNDO"}
+    bl_options = {"REGISTER", "PRESET", "UNDO"}
 
     filename_ext = ".json"
     filter_glob: StringProperty(default="*.json", options={"HIDDEN"})
@@ -518,7 +527,7 @@ class DELIVERYKIT_OT_import_splinemaker_json(Operator, ImportHelper):
     )
     
     def invoke(self, context: bpy.types.Context, event):
-        return self.invoke_popup(context)
+        return invoke_import(self, context, event)
     
     def draw(self, context: bpy.types.Context) -> None:
         layout = self.layout
@@ -550,6 +559,7 @@ class DELIVERYKIT_OT_import_splinemaker_json(Operator, ImportHelper):
             except ValueError as exc:
                 all_warnings.append(f"{Path(filepath).name}: {exc}")
             except Exception as exc:
+                remove_imported(imported_objects, [obj.data for obj in imported_objects])
                 self.report({"ERROR"}, f"SplineMaker import failed: {exc}")
                 return {"CANCELLED"}
         
@@ -577,6 +587,7 @@ class DELIVERYKIT_OT_import_splinemaker_json(Operator, ImportHelper):
 class DELIVERYKIT_OT_export_splinemaker_json(Operator, ExportHelper):
     bl_idname = "deliverykit.export_splinemaker_json"
     bl_label = "Export SplineMaker JSON"
+    bl_options = {"PRESET", "UNDO"}
     
     filename_ext = ".json"
     filter_glob: StringProperty(default="*.json", options={"HIDDEN"})
@@ -602,6 +613,18 @@ class DELIVERYKIT_OT_export_splinemaker_json(Operator, ExportHelper):
         description="Export curve objects from this collection when set",
         default="",
     )
+    space: EnumProperty(
+        name="Space",
+        description="Coordinate space of the exported curves",
+        items=CURVE_SPACES,
+        default="OBJECT",
+    )
+    use_modifiers: BoolProperty(
+        name="Apply Modifiers",
+        description="Apply deform modifiers to the curve control points before export",
+        default=False,
+    )
+    
     def invoke(self, context: bpy.types.Context, event):
         curve_objects = self._resolve_curve_objects(context)
         if not self.filepath:
@@ -618,6 +641,8 @@ class DELIVERYKIT_OT_export_splinemaker_json(Operator, ExportHelper):
             layout.prop(self, "use_selection")
             layout.prop(self, "use_active_collection")
             layout.prop_search(self, "collection", bpy.data, "collections")
+        layout.prop(self, "space", expand=True)
+        layout.prop(self, "use_modifiers")
     
     def _resolve_curve_objects(self, context: bpy.types.Context) -> list[bpy.types.Object]:
         return export_objects(
@@ -636,6 +661,11 @@ class DELIVERYKIT_OT_export_splinemaker_json(Operator, ExportHelper):
             
             warnings: list[str] = []
             export_count = 0
+            source = dict(
+                depsgraph=context.evaluated_depsgraph_get(),
+                space=self.space,
+                use_modifiers=self.use_modifiers,
+            )
             
             if self.batch_mode == "OFF":
                 output_path = Path(self.filepath)
@@ -648,6 +678,7 @@ class DELIVERYKIT_OT_export_splinemaker_json(Operator, ExportHelper):
                     curve_smoothness=DEFAULT_CURVE_SMOOTHNESS,
                     action_area_left=DEFAULT_ACTION_AREA_SIZE,
                     action_area_right=DEFAULT_ACTION_AREA_SIZE,
+                    **source,
                 )
                 if not project.splines:
                     raise ValueError("No valid NURBS splines were available for export")
@@ -674,6 +705,7 @@ class DELIVERYKIT_OT_export_splinemaker_json(Operator, ExportHelper):
                         curve_smoothness=DEFAULT_CURVE_SMOOTHNESS,
                         action_area_left=DEFAULT_ACTION_AREA_SIZE,
                         action_area_right=DEFAULT_ACTION_AREA_SIZE,
+                        **source,
                     )
                     
                     if not project.splines:

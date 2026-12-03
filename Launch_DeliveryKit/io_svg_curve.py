@@ -1,18 +1,16 @@
-import math
 import os
-import re
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
-from typing import Iterable
 
 import bpy
 from bpy_extras.io_utils import ExportHelper, ImportHelper, poll_file_object_drop
-from mathutils import Matrix, Vector
+from mathutils import Vector
 
 try:
-    from .io_common import EXPORT_BATCH_MODES, export_objects, object_export_path
+    from .utility_io import CURVE_SPACES, EXPORT_BATCH_MODES, export_curve_data, export_objects, invoke_import, object_export_path, remove_imported
+    from .utility_svg import SVG_PIXELS_PER_UNIT, element_subpaths, is_same_point, mat_point, svg_number, svg_shape_elements, vlen, vsub
 except ImportError:
-    from io_common import EXPORT_BATCH_MODES, export_objects, object_export_path
+    from utility_io import CURVE_SPACES, EXPORT_BATCH_MODES, export_curve_data, export_objects, invoke_import, object_export_path, remove_imported
+    from utility_svg import SVG_PIXELS_PER_UNIT, element_subpaths, is_same_point, mat_point, svg_number, svg_shape_elements, vlen, vsub
 
 
 EPS = 1.0e-9
@@ -20,10 +18,6 @@ EPS = 1.0e-9
 
 def vadd(a, b):
     return tuple(x + y for x, y in zip(a, b))
-
-
-def vsub(a, b):
-    return tuple(x - y for x, y in zip(a, b))
 
 
 def vmul(a, s):
@@ -34,23 +28,11 @@ def vdot(a, b):
     return sum(x * y for x, y in zip(a, b))
 
 
-def vlen(a):
-    return math.sqrt(max(0.0, vdot(a, a)))
-
-
 def vnorm(a):
     length = vlen(a)
     if length < EPS:
         return tuple(0.0 for _ in a)
     return vmul(a, 1.0 / length)
-
-
-def vlerp(a, b, t):
-    return tuple((1.0 - t) * x + t * y for x, y in zip(a, b))
-
-
-def is_same_point(a, b, eps=1.0e-7):
-    return vlen(vsub(a, b)) <= eps
 
 
 def bezier_point(p0, p1, p2, p3, t):
@@ -156,25 +138,46 @@ def nurbs_point_weight(point):
     return float(getattr(point, "weight", point.co[3] if len(point.co) > 3 else 1.0))
 
 
-def spline_points(spline, matrix=None, dims=3):
+def spline_points(spline, matrix=None, dims=3, attributes=False):
+    # With attributes, radius and tilt are appended to each coordinate so they're interpolated like Blender does
     result = []
     for p in spline.points:
         co = Vector((p.co[0], p.co[1], p.co[2]))
         if matrix is not None:
             co = matrix @ co
-        result.append((tuple(co[:dims]), nurbs_point_weight(p)))
+        values = tuple(co[:dims])
+        if attributes:
+            values += (float(p.radius), float(p.tilt))
+        result.append((values, nurbs_point_weight(p)))
     return result
 
 
-def make_knot_vector(count, degree, endpoint=False, cyclic=False):
-    if cyclic:
-        total = count + degree
-        return [float(i) for i in range(total + degree + 1)], float(degree), float(count + degree)
+def make_knot_vector(count, order, cyclic=False, endpoint=False, bezier=False):
+    # Same knots as Blender's calcknots (curve.cc), returned with the evaluated parameter range
+    repeat_inner = order - 1 if bezier else 1
     if endpoint:
-        interior = max(0, count - degree - 1)
-        return [0.0] * (degree + 1) + [float(i + 1) for i in range(interior)] + [float(interior + 1)] * (degree + 1), 0.0, float(interior + 1)
-    knots = [float(i) for i in range(count + degree + 1)]
-    return knots, float(degree), float(count)
+        head = order - (1 if cyclic else 0)
+    else:
+        head = min(2, repeat_inner) if bezier else 1
+    tail = 2 * order - 1 if cyclic else (order if endpoint else 0)
+    knot_count = count + order + (order - 1 if cyclic else 0)
+    knots = [0.0] * knot_count
+    remaining = head
+    current = 0.0
+    offset = 1 if endpoint and cyclic else 0
+    if offset:
+        current += 1.0
+    for i in range(offset, knot_count - tail):
+        knots[i] = current
+        remaining -= 1
+        if remaining == 0:
+            current += 1.0
+            remaining = repeat_inner
+    tail_index = knot_count - tail
+    for i in range(tail):
+        knots[tail_index + i] = current + (knots[i] - knots[0])
+    end = knots[count + order - 1] if cyclic else knots[count]
+    return knots, knots[order - 1], end
 
 
 def deboor_rational(control, degree, knots, u):
@@ -206,15 +209,15 @@ def deboor_rational(control, degree, knots, u):
     return tuple(v / w for v in d[degree][:-1])
 
 
-def evaluate_nurbs_spline(spline, matrix=None, dims=3, samples=None):
-    control = spline_points(spline, matrix, dims)
+def evaluate_nurbs_spline(spline, matrix=None, dims=3, samples=None, attributes=False):
+    control = spline_points(spline, matrix, dims, attributes)
     count = len(control)
     if count < 2:
         return []
     degree = max(1, min(int(spline.order_u) - 1, count - 1))
     if spline.use_cyclic_u:
         control = control + control[:degree]
-    knots, start, end = make_knot_vector(count, degree, bool(spline.use_endpoint_u), bool(spline.use_cyclic_u))
+    knots, start, end = make_knot_vector(count, degree + 1, bool(spline.use_cyclic_u), bool(spline.use_endpoint_u), bool(spline.use_bezier_u))
     sample_count = samples or max(24, count * max(8, int(spline.order_u) * 6))
     pts = []
     for i in range(sample_count + 1):
@@ -230,9 +233,10 @@ def all_weights_equal(spline):
     return all(abs(nurbs_point_weight(p) - first) < 1.0e-6 for p in spline.points)
 
 
-def nurbs_to_bezier_segments(spline, matrix=None, dims=3, tolerance=0.01):
+def nurbs_to_bezier_segments(spline, matrix=None, dims=3, tolerance=0.01, samples=None):
     direct_possible = int(spline.order_u) < 4 and all_weights_equal(spline)
-    samples = evaluate_nurbs_spline(spline, matrix, dims)
+    if samples is None:
+        samples = evaluate_nurbs_spline(spline, matrix, dims)
     tol = tolerance * (0.25 if direct_possible else 1.0)
     return fit_cubic(samples, tol, bool(spline.use_cyclic_u)), bool(spline.use_cyclic_u)
 
@@ -295,16 +299,47 @@ def add_poly_spline(curve, points, cyclic=False):
     return spline
 
 
-def add_nurbs_segment(curve, segment):
+def add_nurbs_from_bezier(curve, source):
+    # Same layout as Blender's own Bezier to NURBS conversion: each Bezier point becomes its left handle,
+    # control point, and right handle, evaluated with Bezier knots so the shape is unchanged
+    points = source.bezier_points
+    if len(points) < 2:
+        return None
     spline = curve.splines.new("NURBS")
-    spline.points.add(3)
+    spline.points.add(len(points) * 3 - 1)
+    for index, bezier_point in enumerate(points):
+        for offset, co in enumerate((bezier_point.handle_left, bezier_point.co, bezier_point.handle_right)):
+            point = spline.points[index * 3 + offset]
+            point.co = (co.x, co.y, co.z, 1.0)
+            point.radius = bezier_point.radius
+            point.tilt = bezier_point.tilt
+            point.weight_softbody = bezier_point.weight_softbody
     spline.order_u = 4
-    spline.use_endpoint_u = True
-    for point, co in zip(spline.points, segment):
-        point.co = (co[0], co[1], co[2] if len(co) > 2 else 0.0, 1.0)
-        if hasattr(point, "weight"):
-            point.weight = 1.0
+    spline.use_cyclic_u = source.use_cyclic_u
+    spline.use_endpoint_u = False
+    spline.use_bezier_u = True
     return spline
+
+
+SPLINE_SETTINGS = ("material_index", "use_smooth", "resolution_u", "radius_interpolation", "tilt_interpolation", "hide")
+
+
+def spline_settings(spline):
+    return {key: getattr(spline, key) for key in SPLINE_SETTINGS if hasattr(spline, key)}
+
+
+def apply_spline_settings(spline, settings):
+    for key, value in settings.items():
+        try:
+            setattr(spline, key, value)
+        except (AttributeError, TypeError, ValueError):
+            pass
+
+
+def nearest_sample_attributes(co, samples):
+    # Radius and tilt of the evaluated sample closest to a fitted point
+    nearest = min(samples, key=lambda sample: (sample[0] - co[0]) ** 2 + (sample[1] - co[1]) ** 2 + (sample[2] - co[2]) ** 2)
+    return nearest[3], nearest[4]
 
 
 def active_curve_objects(context):
@@ -314,8 +349,8 @@ def active_curve_objects(context):
     return curves
 
 
-class DELIVERYKIT_OT_derive_bezier_from_nurbs(bpy.types.Operator):
-    bl_idname = "deliverykit.derive_bezier_from_nurbs"
+class DELIVERYKIT_OT_curve_derive_bezier(bpy.types.Operator):
+    bl_idname = "deliverykit.curve_derive_bezier"
     bl_label = "Derive Bezier from NURBS"
     bl_description = "Replace NURBS splines with sparse Bezier splines while preserving the evaluated curve shape"
     bl_options = {"REGISTER", "UNDO"}
@@ -344,9 +379,17 @@ class DELIVERYKIT_OT_derive_bezier_from_nurbs(bpy.types.Operator):
             for spline in existing:
                 if spline.type != "NURBS":
                     continue
-                segments, cyclic = nurbs_to_bezier_segments(spline, None, 3, self.tolerance)
+                samples = evaluate_nurbs_spline(spline, None, 3, attributes=True)
+                positions = [sample[:3] for sample in samples]
+                segments, cyclic = nurbs_to_bezier_segments(spline, None, 3, self.tolerance, positions)
+                if not segments:
+                    continue
+                settings = spline_settings(spline)
                 curve.splines.remove(spline)
-                add_bezier_spline(curve, segments, cyclic)
+                derived = add_bezier_spline(curve, segments, cyclic)
+                apply_spline_settings(derived, settings)
+                for bezier_point in derived.bezier_points:
+                    bezier_point.radius, bezier_point.tilt = nearest_sample_attributes(bezier_point.co, samples)
                 converted += 1
         if original_mode != "OBJECT":
             bpy.ops.object.mode_set(mode=original_mode)
@@ -354,10 +397,10 @@ class DELIVERYKIT_OT_derive_bezier_from_nurbs(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class DELIVERYKIT_OT_derive_nurbs_from_bezier(bpy.types.Operator):
-    bl_idname = "deliverykit.derive_nurbs_from_bezier"
+class DELIVERYKIT_OT_curve_derive_nurbs(bpy.types.Operator):
+    bl_idname = "deliverykit.curve_derive_nurbs"
     bl_label = "Derive NURBS from Bezier"
-    bl_description = "Replace Bezier splines with exact cubic NURBS segments"
+    bl_description = "Replace Bezier splines with exact cubic NURBS splines"
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -373,23 +416,17 @@ class DELIVERYKIT_OT_derive_nurbs_from_bezier(bpy.types.Operator):
             curve = obj.data
             existing = list(curve.splines)
             for spline in existing:
-                if spline.type != "BEZIER":
+                if spline.type != "BEZIER" or len(spline.bezier_points) < 2:
                     continue
-                segments, _cyclic = bezier_segments_from_spline(spline, None, 3)
+                settings = spline_settings(spline)
+                derived = add_nurbs_from_bezier(curve, spline)
                 curve.splines.remove(spline)
-                for segment in segments:
-                    add_nurbs_segment(curve, segment)
-                    converted += 1
+                apply_spline_settings(derived, settings)
+                converted += 1
         if original_mode != "OBJECT":
             bpy.ops.object.mode_set(mode=original_mode)
-        self.report({"INFO"}, f"Derived {converted} NURBS segment(s) from Bezier")
+        self.report({"INFO"}, f"Derived {converted} NURBS spline(s) from Bezier")
         return {"FINISHED"}
-
-
-def svg_number(v):
-    if abs(v) < 1.0e-9:
-        v = 0.0
-    return f"{v:.6g}"
 
 
 def svg_xy(point, scale=1.0):
@@ -424,31 +461,32 @@ def path_from_beziers(segments, cyclic=False, scale=1.0):
     return " ".join(parts)
 
 
-def export_svg(filepath, objects, tolerance=0.01, coordinate_scale=100.0, view_box_mode="SCENE_ORIGIN"):
+def export_svg(filepath, objects, tolerance=0.01, coordinate_scale=SVG_PIXELS_PER_UNIT, view_box_mode="SCENE_ORIGIN", space="WORLD", use_modifiers=True, depsgraph=None):
     paths = []
     bounds = []
     coordinate_scale = max(float(coordinate_scale), EPS)
     for obj in objects:
         if obj.type != "CURVE":
             continue
-        matrix = obj.matrix_world
-        for spline in obj.data.splines:
-            if spline.type == "BEZIER":
-                segments, cyclic = bezier_segments_from_spline(spline, matrix, 3)
-                d = path_from_beziers(segments, cyclic, coordinate_scale)
-                pts = [p for seg in segments for p in (seg[0], seg[1], seg[2], seg[3])]
-            elif spline.type == "POLY":
-                pts, cyclic = poly_points_from_spline(spline, matrix, 3)
-                d = path_from_poly(pts, cyclic, coordinate_scale)
-            elif spline.type == "NURBS":
-                segments, cyclic = nurbs_to_bezier_segments(spline, matrix, 3, tolerance)
-                d = path_from_beziers(segments, cyclic, coordinate_scale)
-                pts = [p for seg in segments for p in (seg[0], seg[1], seg[2], seg[3])]
-            else:
-                continue
-            if d:
-                paths.append(d)
-                bounds.extend(svg_xy(p, coordinate_scale) for p in pts)
+        matrix = obj.matrix_world if space == "WORLD" else None
+        with export_curve_data(obj, depsgraph, use_modifiers) as curve_data:
+            for spline in curve_data.splines:
+                if spline.type == "BEZIER":
+                    segments, cyclic = bezier_segments_from_spline(spline, matrix, 3)
+                    d = path_from_beziers(segments, cyclic, coordinate_scale)
+                    pts = [p for seg in segments for p in (seg[0], seg[1], seg[2], seg[3])]
+                elif spline.type == "POLY":
+                    pts, cyclic = poly_points_from_spline(spline, matrix, 3)
+                    d = path_from_poly(pts, cyclic, coordinate_scale)
+                elif spline.type == "NURBS":
+                    segments, cyclic = nurbs_to_bezier_segments(spline, matrix, 3, tolerance)
+                    d = path_from_beziers(segments, cyclic, coordinate_scale)
+                    pts = [p for seg in segments for p in (seg[0], seg[1], seg[2], seg[3])]
+                else:
+                    continue
+                if d:
+                    paths.append(d)
+                    bounds.extend(svg_xy(p, coordinate_scale) for p in pts)
 
     if not paths:
         raise ValueError("No curve splines were found to export")
@@ -513,11 +551,22 @@ class DELIVERYKIT_OT_export_svg_curve(bpy.types.Operator, ExportHelper):
     )
     coordinate_scale: bpy.props.FloatProperty(
         name="Coordinate Scale",
-        description="SVG units per Blender unit",
-        default=100.0,
+        description="SVG units (pixels) per Blender unit",
+        default=SVG_PIXELS_PER_UNIT,
         min=0.0001,
-        soft_max=1000.0,
+        soft_max=10000.0,
         precision=3,
+    )
+    space: bpy.props.EnumProperty(
+        name="Space",
+        description="Coordinate space of the exported curves",
+        items=CURVE_SPACES,
+        default="WORLD",
+    )
+    use_modifiers: bpy.props.BoolProperty(
+        name="Apply Modifiers",
+        description="Apply deform modifiers to the curve control points before export",
+        default=True,
     )
     view_box_mode: bpy.props.EnumProperty(
         name="ViewBox Mode",
@@ -537,6 +586,8 @@ class DELIVERYKIT_OT_export_svg_curve(bpy.types.Operator, ExportHelper):
             layout.prop(self, "use_selection")
             layout.prop(self, "use_active_collection")
             layout.prop_search(self, "collection", bpy.data, "collections")
+        layout.prop(self, "space", expand=True)
+        layout.prop(self, "use_modifiers")
         layout.prop(self, "tolerance")
         layout.prop(self, "coordinate_scale")
         layout.prop(self, "view_box_mode")
@@ -552,15 +603,23 @@ class DELIVERYKIT_OT_export_svg_curve(bpy.types.Operator, ExportHelper):
         if not objects:
             self.report({"ERROR"}, "No curve objects were found for export")
             return {"CANCELLED"}
+        options = dict(
+            tolerance=self.tolerance,
+            coordinate_scale=self.coordinate_scale,
+            view_box_mode=self.view_box_mode,
+            space=self.space,
+            use_modifiers=self.use_modifiers,
+            depsgraph=context.evaluated_depsgraph_get(),
+        )
         try:
             if self.batch_mode == "OFF":
-                export_svg(self.filepath, objects, self.tolerance, self.coordinate_scale, self.view_box_mode)
+                export_svg(self.filepath, objects, **options)
                 export_count = 1
             else:
                 export_count = 0
                 for obj in objects:
                     output_path = object_export_path(self.filepath, obj, self.filename_ext)
-                    export_svg(output_path, [obj], self.tolerance, self.coordinate_scale, self.view_box_mode)
+                    export_svg(output_path, [obj], **options)
                     export_count += 1
         except Exception as exc:
             self.report({"ERROR"}, str(exc))
@@ -569,259 +628,32 @@ class DELIVERYKIT_OT_export_svg_curve(bpy.types.Operator, ExportHelper):
         return {"FINISHED"}
 
 
-TOKEN_RE = re.compile(r"[AaCcHhLlMmQqSsTtVvZz]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?")
-
-
-@dataclass
-class SvgSubpath:
-    kind: str
-    points: list
-    segments: list
-    cyclic: bool = False
-
-
-def parse_float(tokens, index):
-    return float(tokens[index]), index + 1
-
-
-def svg_to_blender(p):
-    return (float(p[0]), -float(p[1]), 0.0)
-
-
-def reflect(point, around):
-    return (2.0 * around[0] - point[0], 2.0 * around[1] - point[1])
-
-
-def arc_to_cubic_segments(start, end, rx, ry, rotation, large_arc, sweep):
-    """Convert one SVG endpoint-parameterized elliptical arc to cubic segments."""
-    rx, ry = abs(float(rx)), abs(float(ry))
-    if rx < EPS or ry < EPS or is_same_point(start, end):
-        p0, p3 = svg_to_blender(start), svg_to_blender(end)
-        return [(p0, vlerp(p0, p3, 1 / 3), vlerp(p0, p3, 2 / 3), p3)]
-    phi = math.radians(float(rotation) % 360.0)
-    cos_phi, sin_phi = math.cos(phi), math.sin(phi)
-    dx, dy = (start[0] - end[0]) * 0.5, (start[1] - end[1]) * 0.5
-    x1 = cos_phi * dx + sin_phi * dy
-    y1 = -sin_phi * dx + cos_phi * dy
-    radii = x1 * x1 / (rx * rx) + y1 * y1 / (ry * ry)
-    if radii > 1.0:
-        scale = math.sqrt(radii)
-        rx, ry = rx * scale, ry * scale
-    numerator = max(0.0, rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1)
-    denominator = max(EPS, rx * rx * y1 * y1 + ry * ry * x1 * x1)
-    factor = (-1.0 if bool(large_arc) == bool(sweep) else 1.0) * math.sqrt(numerator / denominator)
-    cx1 = factor * (rx * y1 / ry)
-    cy1 = factor * (-ry * x1 / rx)
-    center = (
-        cos_phi * cx1 - sin_phi * cy1 + (start[0] + end[0]) * 0.5,
-        sin_phi * cx1 + cos_phi * cy1 + (start[1] + end[1]) * 0.5,
-    )
-
-    def angle(u, v):
-        return math.atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1])
-
-    initial = ((x1 - cx1) / rx, (y1 - cy1) / ry)
-    final = ((-x1 - cx1) / rx, (-y1 - cy1) / ry)
-    theta = math.atan2(initial[1], initial[0])
-    delta = angle(initial, final)
-    if not sweep and delta > 0.0:
-        delta -= math.tau
-    elif sweep and delta < 0.0:
-        delta += math.tau
-    count = max(1, int(math.ceil(abs(delta) / (math.pi * 0.5))))
-    step = delta / count
-
-    def point_and_derivative(value):
-        cos_t, sin_t = math.cos(value), math.sin(value)
-        point = (
-            center[0] + cos_phi * rx * cos_t - sin_phi * ry * sin_t,
-            center[1] + sin_phi * rx * cos_t + cos_phi * ry * sin_t,
-        )
-        derivative = (
-            -cos_phi * rx * sin_t - sin_phi * ry * cos_t,
-            -sin_phi * rx * sin_t + cos_phi * ry * cos_t,
-        )
-        return point, derivative
-
-    segments = []
-    for index in range(count):
-        a, b = theta + index * step, theta + (index + 1) * step
-        p0, d0 = point_and_derivative(a)
-        p3, d3 = point_and_derivative(b)
-        handle = 4.0 / 3.0 * math.tan(step * 0.25)
-        p1 = (p0[0] + handle * d0[0], p0[1] + handle * d0[1])
-        p2 = (p3[0] - handle * d3[0], p3[1] - handle * d3[1])
-        segments.append(tuple(svg_to_blender(point) for point in (p0, p1, p2, p3)))
-    return segments
-
-
-def parse_path_data(d):
-    tokens = TOKEN_RE.findall(d.replace(",", " "))
-    paths = []
-    i = 0
-    cmd = None
-    current = (0.0, 0.0)
-    start = (0.0, 0.0)
-    last_cubic = None
-    last_quad = None
-    sub = None
-
-    def close_subpath():
-        nonlocal sub, current
-        if sub and (sub.points or sub.segments):
-            if sub.cyclic and sub.kind == "BEZIER" and sub.segments and not is_same_point(svg_to_blender(current), svg_to_blender(start)):
-                p0 = svg_to_blender(current)
-                p3 = svg_to_blender(start)
-                sub.segments.append((p0, vlerp(p0, p3, 1 / 3), vlerp(p0, p3, 2 / 3), p3))
-            paths.append(sub)
-        sub = None
-
-    def promote_to_bezier():
-        if not sub or sub.kind == "BEZIER":
-            return
-        pts = sub.points
-        sub.kind = "BEZIER"
-        sub.segments = []
-        for a, b in zip(pts, pts[1:]):
-            sub.segments.append((a, vlerp(a, b, 1 / 3), vlerp(a, b, 2 / 3), b))
-
-    while i < len(tokens):
-        if re.match(r"^[A-Za-z]$", tokens[i]):
-            cmd = tokens[i]
-            i += 1
-        if cmd is None:
-            break
-        absolute = cmd.isupper()
-        c = cmd.upper()
-        if c == "Z":
-            if sub:
-                sub.cyclic = True
-            current = start
-            close_subpath()
-            cmd = None
-            last_cubic = last_quad = None
-            continue
-
-        def next_point():
-            nonlocal i
-            x, i2 = parse_float(tokens, i)
-            y, i3 = parse_float(tokens, i2)
-            i = i3
-            if not absolute:
-                return (current[0] + x, current[1] + y)
-            return (x, y)
-
-        if c == "M":
-            close_subpath()
-            current = next_point()
-            start = current
-            sub = SvgSubpath("POLY", [svg_to_blender(current)], [])
-            cmd = "L" if absolute else "l"
-            last_cubic = last_quad = None
-            continue
-        if sub is None:
-            sub = SvgSubpath("POLY", [svg_to_blender(current)], [])
-        if c in {"L", "H", "V"}:
-            while i < len(tokens) and not re.match(r"^[A-Za-z]$", tokens[i]):
-                if c == "L":
-                    target = next_point()
-                elif c == "H":
-                    x, i = parse_float(tokens, i)
-                    target = (x, current[1]) if absolute else (current[0] + x, current[1])
-                else:
-                    y, i = parse_float(tokens, i)
-                    target = (current[0], y) if absolute else (current[0], current[1] + y)
-                if sub.kind == "POLY":
-                    sub.points.append(svg_to_blender(target))
-                else:
-                    p0 = svg_to_blender(current)
-                    p3 = svg_to_blender(target)
-                    sub.segments.append((p0, vlerp(p0, p3, 1 / 3), vlerp(p0, p3, 2 / 3), p3))
-                current = target
-            last_cubic = last_quad = None
-            continue
-        if c in {"C", "S", "Q", "T"}:
-            if sub.kind == "POLY":
-                promote_to_bezier()
-            while i < len(tokens) and not re.match(r"^[A-Za-z]$", tokens[i]):
-                if c == "C":
-                    c1 = next_point()
-                    c2 = next_point()
-                    target = next_point()
-                    last_cubic = c2
-                    last_quad = None
-                elif c == "S":
-                    c1 = reflect(last_cubic, current) if last_cubic else current
-                    c2 = next_point()
-                    target = next_point()
-                    last_cubic = c2
-                    last_quad = None
-                else:
-                    q1 = reflect(last_quad, current) if c == "T" and last_quad else next_point()
-                    target = next_point()
-                    c1 = (current[0] + (2.0 / 3.0) * (q1[0] - current[0]), current[1] + (2.0 / 3.0) * (q1[1] - current[1]))
-                    c2 = (target[0] + (2.0 / 3.0) * (q1[0] - target[0]), target[1] + (2.0 / 3.0) * (q1[1] - target[1]))
-                    last_quad = q1
-                    last_cubic = None
-                sub.segments.append(tuple(svg_to_blender(p) for p in (current, c1, c2, target)))
-                current = target
-            continue
-        if c == "A":
-            if sub.kind == "POLY":
-                promote_to_bezier()
-            while i < len(tokens) and not re.match(r"^[A-Za-z]$", tokens[i]):
-                rx, i = parse_float(tokens, i)
-                ry, i = parse_float(tokens, i)
-                rotation, i = parse_float(tokens, i)
-                large_arc, i = parse_float(tokens, i)
-                sweep, i = parse_float(tokens, i)
-                target = next_point()
-                sub.segments.extend(arc_to_cubic_segments(current, target, rx, ry, rotation, large_arc, sweep))
-                current = target
-            last_cubic = last_quad = None
-            continue
-    close_subpath()
-    return paths
-
-
-def parse_points_attribute(text):
-    nums = [float(v) for v in re.findall(r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?", text or "")]
-    return [svg_to_blender((nums[i], nums[i + 1])) for i in range(0, len(nums) - 1, 2)]
-
-
-def import_svg(context, filepath):
-    tree = ET.parse(filepath)
-    root = tree.getroot()
+def import_svg(context, filepath, pixels_per_unit=SVG_PIXELS_PER_UNIT):
+    root = ET.parse(filepath).getroot()
+    scale = 1.0 / max(float(pixels_per_unit), EPS)
     curve = bpy.data.curves.new(os.path.splitext(os.path.basename(filepath))[0] or "SVG Curves", "CURVE")
     obj = None
     try:
         curve.dimensions = "2D"
         curve.resolution_u = 24
 
-        def local_name(element):
-            return element.tag.rsplit("}", 1)[-1]
-
         imported = 0
-        for elem in root.iter():
-            name = local_name(elem)
-            if name == "path" and elem.get("d"):
-                for sub in parse_path_data(elem.get("d")):
-                    if sub.kind == "POLY":
-                        add_poly_spline(curve, sub.points, sub.cyclic)
-                    else:
-                        add_bezier_spline(curve, sub.segments, sub.cyclic)
+        for element, transform, _style in svg_shape_elements(root):
+
+            def convert(point):
+                x, y = mat_point(transform, point)
+                return (x * scale, -y * scale, 0.0)
+
+            for sub in element_subpaths(element):
+                if sub.kind == "POLY":
+                    spline = add_poly_spline(curve, [convert(point) for point in sub.points], sub.cyclic)
+                else:
+                    spline = add_bezier_spline(curve, [tuple(convert(point) for point in segment) for segment in sub.segments], sub.cyclic)
+                if spline is not None:
                     imported += 1
-            elif name in {"polyline", "polygon"}:
-                pts = parse_points_attribute(elem.get("points", ""))
-                add_poly_spline(curve, pts, name == "polygon")
-                imported += 1
-            elif name == "line":
-                pts = [svg_to_blender((elem.get("x1", 0), elem.get("y1", 0))), svg_to_blender((elem.get("x2", 0), elem.get("y2", 0)))]
-                add_poly_spline(curve, pts, False)
-                imported += 1
 
         if imported == 0:
-            raise ValueError("No supported SVG path, line, polyline, or polygon elements found")
+            raise ValueError("No supported SVG path, rect, circle, ellipse, line, polyline, or polygon elements found")
 
         obj = bpy.data.objects.new(curve.name, curve)
         context.collection.objects.link(obj)
@@ -838,17 +670,26 @@ def import_svg(context, filepath):
 class DELIVERYKIT_OT_import_svg_curve(bpy.types.Operator, ImportHelper):
     bl_idname = "deliverykit.import_svg_curve"
     bl_label = "Import SVG Curves"
-    bl_options = {"PRESET", "UNDO"}
+    bl_options = {"REGISTER", "PRESET", "UNDO"}
 
     filename_ext = ".svg"
     filter_glob: bpy.props.StringProperty(default="*.svg", options={"HIDDEN"})
     files: bpy.props.CollectionProperty(type=bpy.types.OperatorFileListElement, options={"HIDDEN", "SKIP_SAVE"})
     directory: bpy.props.StringProperty(subtype="DIR_PATH", options={"HIDDEN", "SKIP_SAVE"})
+    pixels_per_unit: bpy.props.FloatProperty(
+        name="Pixels per Blender Unit",
+        description="SVG units (pixels) per Blender unit",
+        default=SVG_PIXELS_PER_UNIT,
+        min=0.0001,
+        soft_max=10000.0,
+        precision=3,
+    )
 
     def invoke(self, context, event):
-        if self.filepath or self.files:
-            return self.execute(context)
-        return super().invoke(context, event)
+        return invoke_import(self, context, event)
+
+    def draw(self, context):
+        self.layout.prop(self, "pixels_per_unit")
 
     def execute(self, context):
         base_dir = self.directory or os.path.dirname(self.filepath)
@@ -857,9 +698,12 @@ class DELIVERYKIT_OT_import_svg_curve(bpy.types.Operator, ImportHelper):
         if not filepaths:
             self.report({"ERROR"}, "No SVG files selected")
             return {"CANCELLED"}
+        imported = []
         try:
-            imported = [import_svg(context, filepath) for filepath in filepaths]
+            for filepath in filepaths:
+                imported.append(import_svg(context, filepath, self.pixels_per_unit))
         except Exception as exc:
+            remove_imported(imported, [obj.data for obj in imported])
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
         for selected in context.selected_objects:
@@ -884,8 +728,8 @@ class DELIVERYKIT_FH_svg_curve(bpy.types.FileHandler):
 
 
 classes = (
-    DELIVERYKIT_OT_derive_bezier_from_nurbs,
-    DELIVERYKIT_OT_derive_nurbs_from_bezier,
+    DELIVERYKIT_OT_curve_derive_bezier,
+    DELIVERYKIT_OT_curve_derive_nurbs,
     DELIVERYKIT_OT_export_svg_curve,
     DELIVERYKIT_OT_import_svg_curve,
     DELIVERYKIT_FH_svg_curve,
@@ -894,8 +738,8 @@ classes = (
 
 def curve_edit_menu(self, context):
     self.layout.separator()
-    self.layout.operator(DELIVERYKIT_OT_derive_bezier_from_nurbs.bl_idname)
-    self.layout.operator(DELIVERYKIT_OT_derive_nurbs_from_bezier.bl_idname)
+    self.layout.operator(DELIVERYKIT_OT_curve_derive_bezier.bl_idname)
+    self.layout.operator(DELIVERYKIT_OT_curve_derive_nurbs.bl_idname)
 
 
 def export_menu(self, context):

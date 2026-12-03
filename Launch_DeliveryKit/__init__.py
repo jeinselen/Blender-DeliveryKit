@@ -66,13 +66,13 @@ class DELIVERYKIT_PG_settings(bpy.types.PropertyGroup):
 			('CSV_TRANSFORMS', 'CSV — Transforms', 'Export object transforms over time as CSV data'),
 			('JSON', 'JSON — SplineMaker', 'Export SplineMaker curve data as JSON'),
 			('SVG_CURVE', 'SVG — Curve', 'Export Bézier, NURBS, and poly line curve objects as 2D vectors'),
-			('SVG_MESH', 'SVG — Mesh', 'Export evaluated meshes using the active 3D view'),
+			('SVG_MESH', 'SVG — Mesh', 'Export evaluated meshes as projected 2D vectors'),
 			('SVG_UV', 'SVG — UV', 'Export active UV maps from evaluated meshes')
 			],
 		default = 'FBX_UNITY')
 	file_location: bpy.props.StringProperty(
 		name = "Delivery Location",
-		description = "Delivery location for all exported files",
+		description = "Delivery location for all exported files (supports Render Kit variables when installed)",
 		subtype = "DIR_PATH",
 		options={'OUTPUT_PATH','PATH_SUPPORTS_BLEND_RELATIVE','SUPPORTS_TEMPLATES'},
 		default = "//",
@@ -85,6 +85,10 @@ class DELIVERYKIT_PG_settings(bpy.types.PropertyGroup):
 			('ANIM', 'Animated', 'Export animation within timeline range')
 			],
 		default = 'STATIC')
+	file_cameras_lights: bpy.props.BoolProperty(
+		name = 'Cameras & Lights',
+		description = 'Include cameras and lights in scene formats (FBX, GLB, GLTF, USDZ)',
+		default = False)
 	file_grouping: bpy.props.EnumProperty(
 		name = 'Grouping',
 		description = 'Sets combined or individual file outputs',
@@ -101,6 +105,17 @@ class DELIVERYKIT_PG_settings(bpy.types.PropertyGroup):
 			('LOCAL', 'Local', 'Local object space')
 			],
 		default = 'WORLD')
+	svg_projection: bpy.props.EnumProperty(
+		name = 'Projection',
+		description = 'Sets the projection used for SVG mesh exports',
+		items = [
+			('VIEW', 'Current View', 'Project through the current 3D Viewport'),
+			('CAMERA', 'Active Camera', 'Project through the active scene camera'),
+			('XY', 'XY (Top)', 'Project onto the XY plane'),
+			('XZ', 'XZ (Front)', 'Project onto the XZ plane'),
+			('YZ', 'YZ (Right)', 'Project onto the YZ plane')
+			],
+		default = 'VIEW')
 	svg_merge_islands: bpy.props.BoolProperty(
 		name = 'Merge Islands',
 		description = 'Export the union silhouette of each mesh or UV island',

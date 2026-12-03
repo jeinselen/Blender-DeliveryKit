@@ -9,63 +9,11 @@ import bpy
 from bpy_extras.io_utils import ExportHelper, ImportHelper, poll_file_object_drop
 from mathutils import Vector
 
-from .io_common import EXPORT_BATCH_MODES, export_objects, object_export_path
-from .io_svg_curve import SvgSubpath, parse_path_data, svg_number
+from .utility_io import EXPORT_BATCH_MODES, export_objects, invoke_import, object_export_path, remove_imported
+from .utility_svg import SVG_PIXELS_PER_UNIT, element_subpaths, mat_point, svg_number, svg_shape_elements
 
 
 EPS = 1.0e-8
-NUMBER_RE = re.compile(r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?")
-IDENTITY_2D = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
-SVG_TAGS = {"path", "rect", "circle", "ellipse", "polygon", "polyline", "line"}
-
-
-def _tag(element):
-    return element.tag.rsplit("}", 1)[-1]
-
-
-def _numbers(text):
-    return [float(value) for value in NUMBER_RE.findall(text or "")]
-
-
-def _mat_mul(a, b):
-    return tuple(tuple(sum(a[row][k] * b[k][col] for k in range(3)) for col in range(3)) for row in range(3))
-
-
-def _mat_point(matrix, point):
-    x, y = point
-    return (matrix[0][0] * x + matrix[0][1] * y + matrix[0][2], matrix[1][0] * x + matrix[1][1] * y + matrix[1][2])
-
-
-def _svg_transform(text):
-    result = IDENTITY_2D
-    for name, body in re.findall(r"([A-Za-z]+)\s*\(([^)]*)\)", text or ""):
-        values = _numbers(body)
-        name = name.lower()
-        if name == "matrix" and len(values) >= 6:
-            a, b, c, d, e, f = values[:6]
-            current = ((a, c, e), (b, d, f), (0.0, 0.0, 1.0))
-        elif name == "translate" and values:
-            current = ((1.0, 0.0, values[0]), (0.0, 1.0, values[1] if len(values) > 1 else 0.0), (0.0, 0.0, 1.0))
-        elif name == "scale" and values:
-            sy = values[1] if len(values) > 1 else values[0]
-            current = ((values[0], 0.0, 0.0), (0.0, sy, 0.0), (0.0, 0.0, 1.0))
-        elif name == "rotate" and values:
-            angle = math.radians(values[0])
-            c, s = math.cos(angle), math.sin(angle)
-            rotation = ((c, -s, 0.0), (s, c, 0.0), (0.0, 0.0, 1.0))
-            if len(values) >= 3:
-                cx, cy = values[1:3]
-                current = _mat_mul(((1.0, 0.0, cx), (0.0, 1.0, cy), (0.0, 0.0, 1.0)), _mat_mul(rotation, ((1.0, 0.0, -cx), (0.0, 1.0, -cy), (0.0, 0.0, 1.0))))
-            else:
-                current = rotation
-        elif name == "skewx" and values:
-            current = ((1.0, math.tan(math.radians(values[0])), 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
-        elif name == "skewy" and values:
-            current = ((1.0, 0.0, 0.0), (math.tan(math.radians(values[0])), 1.0, 0.0), (0.0, 0.0, 1.0))
-        else:
-            continue
-        result = _mat_mul(result, current)
-    return result
 
 
 NAMED_COLORS = {
@@ -105,68 +53,6 @@ def _color(value, opacity=1.0):
     return (0.0, 0.0, 0.0, alpha)
 
 
-def _style(element, inherited):
-    result = dict(inherited)
-    inline = {}
-    for declaration in (element.get("style") or "").split(";"):
-        if ":" in declaration:
-            key, value = declaration.split(":", 1)
-            inline[key.strip()] = value.strip()
-    for key in ("fill", "fill-opacity", "stroke", "stroke-opacity", "stroke-width", "opacity", "fill-rule", "display", "visibility"):
-        if element.get(key) is not None:
-            result[key] = element.get(key)
-        if key in inline:
-            result[key] = inline[key]
-    return result
-
-
-def _circle_subpath(cx, cy, rx, ry):
-    k = 0.5522847498307936
-    points = [(cx + rx, cy), (cx, cy + ry), (cx - rx, cy), (cx, cy - ry)]
-    segments = []
-    handles = [
-        ((cx + rx, cy + k * ry), (cx + k * rx, cy + ry)),
-        ((cx - k * rx, cy + ry), (cx - rx, cy + k * ry)),
-        ((cx - rx, cy - k * ry), (cx - k * rx, cy - ry)),
-        ((cx + k * rx, cy - ry), (cx + rx, cy - k * ry)),
-    ]
-    for index, (p1, p2) in enumerate(handles):
-        segments.append((points[index], p1, p2, points[(index + 1) % 4]))
-    return SvgSubpath("BEZIER", [], segments, True)
-
-
-def _element_subpaths(element):
-    name = _tag(element)
-    if name == "path":
-        paths = parse_path_data(element.get("d", ""))
-        for subpath in paths:
-            subpath.points = [(point[0], -point[1]) for point in subpath.points]
-            subpath.segments = [tuple((point[0], -point[1]) for point in segment) for segment in subpath.segments]
-        return paths
-    if name in {"polygon", "polyline"}:
-        values = _numbers(element.get("points", ""))
-        return [SvgSubpath("POLY", [(values[index], values[index + 1]) for index in range(0, len(values) - 1, 2)], [], name == "polygon")]
-    if name == "line":
-        return [SvgSubpath("POLY", [(float(element.get("x1", 0)), float(element.get("y1", 0))), (float(element.get("x2", 0)), float(element.get("y2", 0)))], [], False)]
-    if name == "circle":
-        radius = float(element.get("r", 0))
-        return [_circle_subpath(float(element.get("cx", 0)), float(element.get("cy", 0)), radius, radius)]
-    if name == "ellipse":
-        return [_circle_subpath(float(element.get("cx", 0)), float(element.get("cy", 0)), float(element.get("rx", 0)), float(element.get("ry", 0)))]
-    if name == "rect":
-        x, y = float(element.get("x", 0)), float(element.get("y", 0))
-        width, height = float(element.get("width", 0)), float(element.get("height", 0))
-        rx = min(abs(float(element.get("rx", element.get("ry", 0)) or 0)), width * 0.5)
-        ry = min(abs(float(element.get("ry", element.get("rx", 0)) or 0)), height * 0.5)
-        if rx <= EPS or ry <= EPS:
-            return [SvgSubpath("POLY", [(x, y), (x + width, y), (x + width, y + height), (x, y + height)], [], True)]
-        # Rounded rectangles are expressed as a path so Blender handles their fill and holes.
-        d = f"M {x + rx},{y} H {x + width - rx} Q {x + width},{y} {x + width},{y + ry} V {y + height - ry} Q {x + width},{y + height} {x + width - rx},{y + height} H {x + rx} Q {x},{y + height} {x},{y + height - ry} V {y + ry} Q {x},{y} {x + rx},{y} Z"
-        proxy = ET.Element("path", {"d": d})
-        return _element_subpaths(proxy)
-    return []
-
-
 def _axis_point(point, _plane, _depth, pixels_per_unit):
     x, y = point[0] / pixels_per_unit, -point[1] / pixels_per_unit
     # Blender fills 2D curves in local XY. The evaluated vertices are mapped to
@@ -175,15 +61,16 @@ def _axis_point(point, _plane, _depth, pixels_per_unit):
 
 
 def _place_import_vertex(coordinate, plane, depth):
+    # Later layers stack towards the viewer of each plane's view (Top +Z, Right +X, Front -Y)
     if plane == "XY":
         return (coordinate.x, coordinate.y, depth)
     if plane == "YZ":
         return (depth, coordinate.x, coordinate.y)
-    return (coordinate.x, depth, coordinate.y)
+    return (coordinate.x, -depth, coordinate.y)
 
 
 def _add_subpath(curve, subpath, transform, plane, depth, pixels_per_unit):
-    convert = lambda point: _axis_point(_mat_point(transform, point), plane, depth, pixels_per_unit)
+    convert = lambda point: _axis_point(mat_point(transform, point), plane, depth, pixels_per_unit)
     if subpath.kind == "BEZIER" and subpath.segments:
         count = len(subpath.segments) if subpath.cyclic else len(subpath.segments) + 1
         spline = curve.splines.new("BEZIER")
@@ -205,37 +92,15 @@ def _add_subpath(curve, subpath, transform, plane, depth, pixels_per_unit):
             point.co = (*convert(coordinate), 1.0)
 
 
-def import_svg_mesh(context, filepath, plane="XY", layer_offset=0.001, pixels_per_unit=100.0, resolution=12):
+def import_svg_mesh(context, filepath, plane="XY", layer_offset=0.001, pixels_per_unit=SVG_PIXELS_PER_UNIT, resolution=12):
     root = ET.parse(filepath).getroot()
-    ids = {element.get("id"): element for element in root.iter() if element.get("id")}
-    default_style = {"fill": "black", "fill-opacity": "1", "stroke": "none", "stroke-opacity": "1", "stroke-width": "1", "opacity": "1", "fill-rule": "nonzero"}
-    elements = []
-
-    def walk(element, parent_transform, inherited_style, use_stack=()):
-        name = _tag(element)
-        style = _style(element, inherited_style)
-        if style.get("display") == "none" or style.get("visibility") == "hidden":
-            return
-        transform = _mat_mul(parent_transform, _svg_transform(element.get("transform")))
-        if name == "use":
-            reference = (element.get("href") or element.get("{http://www.w3.org/1999/xlink}href") or "").lstrip("#")
-            if reference and reference in ids and reference not in use_stack:
-                translate = ((1.0, 0.0, float(element.get("x", 0))), (0.0, 1.0, float(element.get("y", 0))), (0.0, 0.0, 1.0))
-                walk(ids[reference], _mat_mul(transform, translate), style, use_stack + (reference,))
-            return
-        if name in SVG_TAGS:
-            elements.append((element, transform, style))
-        if name not in {"defs", "symbol"}:
-            for child in element:
-                walk(child, transform, style, use_stack)
-
-    walk(root, IDENTITY_2D, default_style)
+    elements = svg_shape_elements(root)
     if not elements:
         raise ValueError("No supported SVG shapes were found")
 
     vertices, faces, face_colors = [], [], []
     for layer, (element, transform, style) in enumerate(elements):
-        subpaths = _element_subpaths(element)
+        subpaths = element_subpaths(element)
         if not subpaths:
             continue
         opacity = float(style.get("opacity", 1))
@@ -245,27 +110,31 @@ def import_svg_mesh(context, filepath, plane="XY", layer_offset=0.001, pixels_pe
         if color is None:
             continue
         curve = bpy.data.curves.new("SVG Import Element", "CURVE")
-        curve.dimensions = "2D"
-        curve.resolution_u = max(1, int(resolution))
-        curve.render_resolution_u = max(1, int(resolution))
-        curve.fill_mode = "BOTH"
-        for subpath in subpaths:
-            _add_subpath(curve, subpath, transform, plane, layer * layer_offset, pixels_per_unit)
-        temp_obj = bpy.data.objects.new("SVG Import Element", curve)
-        context.collection.objects.link(temp_obj)
-        context.view_layer.update()
-        depsgraph = context.evaluated_depsgraph_get()
-        evaluated = temp_obj.evaluated_get(depsgraph)
-        temp_mesh = evaluated.to_mesh()
-        base = len(vertices)
-        depth = layer * layer_offset
-        vertices.extend(_place_import_vertex(vertex.co, plane, depth) for vertex in temp_mesh.vertices)
-        for polygon in temp_mesh.polygons:
-            faces.append(tuple(base + index for index in polygon.vertices))
-            face_colors.append(color)
-        evaluated.to_mesh_clear()
-        bpy.data.objects.remove(temp_obj, do_unlink=True)
-        bpy.data.curves.remove(curve)
+        temp_obj = None
+        try:
+            curve.dimensions = "2D"
+            curve.resolution_u = max(1, int(resolution))
+            curve.render_resolution_u = max(1, int(resolution))
+            curve.fill_mode = "BOTH"
+            for subpath in subpaths:
+                _add_subpath(curve, subpath, transform, plane, layer * layer_offset, pixels_per_unit)
+            temp_obj = bpy.data.objects.new("SVG Import Element", curve)
+            context.collection.objects.link(temp_obj)
+            context.view_layer.update()
+            depsgraph = context.evaluated_depsgraph_get()
+            evaluated = temp_obj.evaluated_get(depsgraph)
+            temp_mesh = evaluated.to_mesh()
+            try:
+                base = len(vertices)
+                depth = layer * layer_offset
+                vertices.extend(_place_import_vertex(vertex.co, plane, depth) for vertex in temp_mesh.vertices)
+                for polygon in temp_mesh.polygons:
+                    faces.append(tuple(base + index for index in polygon.vertices))
+                    face_colors.append(color)
+            finally:
+                evaluated.to_mesh_clear()
+        finally:
+            remove_imported([temp_obj] if temp_obj is not None else [], [curve])
     if not faces:
         raise ValueError("SVG shapes did not produce any filled mesh faces")
     name = os.path.splitext(os.path.basename(filepath))[0] or "SVG Mesh"
@@ -304,24 +173,48 @@ def _clip_near(points):
     return output
 
 
+def _find_view3d(context):
+    # context.region_data is None outside the viewport's main region (sidebar buttons, shortcuts over other editors)
+    areas = []
+    if context.area and context.area.type == "VIEW_3D":
+        areas.append(context.area)
+    if context.screen:
+        areas.extend(sorted(
+            (area for area in context.screen.areas if area.type == "VIEW_3D" and area != context.area),
+            key=lambda area: area.width * area.height,
+            reverse=True,
+        ))
+    for area in areas:
+        rv3d = area.spaces.active.region_3d
+        windows = [region for region in area.regions if region.type == "WINDOW"]
+        # In quad view, region_3d is the camera quadrant
+        region = next((region for region in windows if region.data == rv3d), windows[-1] if windows else None)
+        if region is not None and rv3d is not None:
+            return region, rv3d
+    return None, None
+
+
 def _projection_matrix(context, projection, depsgraph):
-    if projection == "VIEW" and context.area and context.area.type == "VIEW_3D" and context.region_data:
-        return context.region_data.perspective_matrix.copy()
+    if projection == "VIEW":
+        region, rv3d = _find_view3d(context)
+        if rv3d is None:
+            raise ValueError("Current 3D View projection requires a 3D Viewport in the current screen")
+        return rv3d.perspective_matrix.copy(), region.width / max(1, region.height)
     if projection == "CAMERA":
         camera = context.scene.camera
         if camera is None:
             raise ValueError("The scene has no active camera")
         render = context.scene.render
-        return camera.calc_matrix_camera(depsgraph, x=render.resolution_x, y=render.resolution_y, scale_x=render.pixel_aspect_x, scale_y=render.pixel_aspect_y) @ camera.matrix_world.inverted()
-    if projection == "VIEW":
-        raise ValueError("Current 3D View projection requires an active 3D View")
-    return None
+        matrix = camera.calc_matrix_camera(depsgraph, x=render.resolution_x, y=render.resolution_y, scale_x=render.pixel_aspect_x, scale_y=render.pixel_aspect_y) @ camera.matrix_world.inverted()
+        aspect = (render.resolution_x * render.pixel_aspect_x) / max(EPS, render.resolution_y * render.pixel_aspect_y)
+        return matrix, aspect
+    return None, 1.0
 
 
-def _project_polygon(coordinates, projection, matrix):
+def _project_polygon(coordinates, projection, matrix, aspect=1.0):
     if matrix is not None:
         clipped = _clip_near([matrix @ coordinate.to_4d() for coordinate in coordinates])
-        return [(point.x / point.w, point.y / point.w) for point in clipped if abs(point.w) > EPS]
+        return [(point.x / point.w * aspect, point.y / point.w) for point in clipped if abs(point.w) > EPS]
     if projection == "YZ":
         return [(point.y, point.z) for point in coordinates]
     if projection == "XZ":
@@ -427,9 +320,20 @@ def _union_loops(_context, polygons):
             if math.dist(start, end) > tolerance:
                 segments.append((start, end, {0.0, 1.0}))
 
-    for index, (a, b, splits_a) in enumerate(segments):
+    # Sweep along X so only segments with overlapping bounds are intersected
+    bounds = [(min(a[0], b[0]) - tolerance, max(a[0], b[0]) + tolerance, min(a[1], b[1]) - tolerance, max(a[1], b[1]) + tolerance) for a, b, _splits in segments]
+    order = sorted(range(len(segments)), key=lambda index: bounds[index][0])
+    for position, index in enumerate(order):
+        a, b, splits_a = segments[index]
         da = (b[0] - a[0], b[1] - a[1])
-        for c, d, splits_b in segments[index + 1:]:
+        _min_x, max_x, min_y, max_y = bounds[index]
+        for other in order[position + 1:]:
+            other_min_x, _other_max_x, other_min_y, other_max_y = bounds[other]
+            if other_min_x > max_x:
+                break
+            if other_min_y > max_y or other_max_y < min_y:
+                continue
+            c, d, splits_b = segments[other]
             db = (d[0] - c[0], d[1] - c[1])
             denominator = da[0] * db[1] - da[1] * db[0]
             offset = (c[0] - a[0], c[1] - a[1])
@@ -449,6 +353,21 @@ def _union_loops(_context, polygons):
                     if -tolerance <= value <= 1.0 + tolerance:
                         splits_b.add(max(0.0, min(1.0, value)))
 
+    # Polygons are bucketed in a grid so each side sample only tests nearby polygons
+    origin_x = min(point[0] for point in coordinates)
+    origin_y = min(point[1] for point in coordinates)
+    cell = max(EPS, extent / max(1.0, math.sqrt(len(polygons))))
+    grid = {}
+    for polygon in polygons:
+        xs, ys = [point[0] for point in polygon], [point[1] for point in polygon]
+        for cell_x in range(int((min(xs) - origin_x) // cell), int((max(xs) - origin_x) // cell) + 1):
+            for cell_y in range(int((min(ys) - origin_y) // cell), int((max(ys) - origin_y) // cell) + 1):
+                grid.setdefault((cell_x, cell_y), []).append(polygon)
+
+    def inside_union(point):
+        nearby = grid.get((int((point[0] - origin_x) // cell), int((point[1] - origin_y) // cell)), ())
+        return any(_point_in_polygon(point, polygon) for polygon in nearby)
+
     boundary = {}
     for start, end, split_values in segments:
         delta = (end[0] - start[0], end[1] - start[1])
@@ -461,8 +380,8 @@ def _union_loops(_context, polygons):
             length = math.dist(a, b)
             normal = (-(b[1] - a[1]) / length * sample_offset, (b[0] - a[0]) / length * sample_offset)
             middle = ((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5)
-            left = any(_point_in_polygon((middle[0] + normal[0], middle[1] + normal[1]), polygon) for polygon in polygons)
-            right = any(_point_in_polygon((middle[0] - normal[0], middle[1] - normal[1]), polygon) for polygon in polygons)
+            left = inside_union((middle[0] + normal[0], middle[1] + normal[1]))
+            right = inside_union((middle[0] - normal[0], middle[1] - normal[1]))
             if left == right:
                 continue
             if not left:
@@ -509,9 +428,9 @@ def _path_data(loops, scale):
     return " ".join("M " + " L ".join(f"{svg_number(x * scale)} {svg_number(-y * scale)}" for x, y in loop) + " Z" for loop in loops if len(loop) >= 3)
 
 
-def export_svg_vectors(context, filepath, objects, source="MESH", projection="XY", merge_islands=False, coordinate_scale=100.0):
+def export_svg_vectors(context, filepath, objects, source="MESH", projection="XY", merge_islands=False, coordinate_scale=SVG_PIXELS_PER_UNIT):
     depsgraph = context.evaluated_depsgraph_get()
-    projection_matrix = _projection_matrix(context, projection, depsgraph)
+    projection_matrix, aspect = _projection_matrix(context, projection, depsgraph)
     shapes = []
     for obj in objects:
         evaluated = obj.evaluated_get(depsgraph)
@@ -525,7 +444,7 @@ def export_svg_vectors(context, filepath, objects, source="MESH", projection="XY
                 if source == "UV":
                     points = [tuple(uv_layer.data[index].uv) for index in polygon.loop_indices]
                 else:
-                    points = _project_polygon([evaluated.matrix_world @ mesh.vertices[index].co for index in polygon.vertices], projection, projection_matrix)
+                    points = _project_polygon([evaluated.matrix_world @ mesh.vertices[index].co for index in polygon.vertices], projection, projection_matrix, aspect)
                 if len(points) >= 3 and abs(_signed_area(points)) > EPS:
                     projected[polygon.index] = points
                     colors[polygon.index] = _face_color(mesh, polygon)
@@ -560,18 +479,18 @@ def export_svg_vectors(context, filepath, objects, source="MESH", projection="XY
 class DELIVERYKIT_OT_import_svg_mesh(bpy.types.Operator, ImportHelper):
     bl_idname = "deliverykit.import_svg_mesh"
     bl_label = "Import SVG as Mesh"
-    bl_options = {"PRESET", "UNDO"}
+    bl_options = {"REGISTER", "PRESET", "UNDO"}
     filename_ext = ".svg"
     filter_glob: bpy.props.StringProperty(default="*.svg", options={"HIDDEN"})
     files: bpy.props.CollectionProperty(type=bpy.types.OperatorFileListElement, options={"HIDDEN", "SKIP_SAVE"})
     directory: bpy.props.StringProperty(subtype="DIR_PATH", options={"HIDDEN", "SKIP_SAVE"})
     plane: bpy.props.EnumProperty(name="Plane", items=(("XY", "XY", "Import on XY"), ("YZ", "YZ", "Import on YZ"), ("XZ", "XZ", "Import on XZ")), default="XY")
     layer_offset: bpy.props.FloatProperty(name="Layer Offset", description="Depth offset between SVG elements", default=0.001, min=0.0, subtype="DISTANCE", unit="LENGTH")
-    pixels_per_unit: bpy.props.FloatProperty(name="Pixels per Blender Unit", default=100.0, min=0.0001, soft_max=1000.0)
+    pixels_per_unit: bpy.props.FloatProperty(name="Pixels per Blender Unit", description="SVG units (pixels) per Blender unit", default=SVG_PIXELS_PER_UNIT, min=0.0001, soft_max=10000.0)
     curve_resolution: bpy.props.IntProperty(name="Curve Resolution", default=12, min=1, soft_max=64)
 
     def invoke(self, context, event):
-        return self.invoke_popup(context)
+        return invoke_import(self, context, event)
 
     def draw(self, context):
         layout = self.layout
@@ -587,12 +506,12 @@ class DELIVERYKIT_OT_import_svg_mesh(bpy.types.Operator, ImportHelper):
         if not filepaths:
             self.report({"ERROR"}, "No SVG files selected")
             return {"CANCELLED"}
+        imported = []
         try:
-            imported = [
-                import_svg_mesh(context, filepath, self.plane, self.layer_offset, self.pixels_per_unit, self.curve_resolution)
-                for filepath in filepaths
-            ]
+            for filepath in filepaths:
+                imported.append(import_svg_mesh(context, filepath, self.plane, self.layer_offset, self.pixels_per_unit, self.curve_resolution))
         except Exception as exc:
+            remove_imported(imported, [obj.data for obj in imported])
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
         for selected in context.selected_objects:
@@ -613,7 +532,7 @@ class DELIVERYKIT_OT_export_svg_mesh(bpy.types.Operator, ExportHelper):
     source: bpy.props.EnumProperty(name="Source", items=(("MESH", "Mesh", "Export projected evaluated meshes"), ("UV", "Active UV Map", "Export active UV maps")), default="MESH")
     projection: bpy.props.EnumProperty(name="Projection", items=(("XY", "XY (Top)", "Project on XY"), ("YZ", "YZ (Right)", "Project on YZ"), ("XZ", "XZ (Front)", "Project on XZ"), ("CAMERA", "Active Camera", "Use active camera projection"), ("VIEW", "Current 3D View", "Use current 3D View projection")), default="XY")
     merge_islands: bpy.props.BoolProperty(name="Merge Islands", description="Export the 2D union silhouette of every mesh or UV island", default=False)
-    coordinate_scale: bpy.props.FloatProperty(name="SVG Units per Blender Unit", default=100.0, min=0.0001, soft_max=1000.0)
+    coordinate_scale: bpy.props.FloatProperty(name="SVG Units per Blender Unit", description="SVG units (pixels) per Blender unit", default=SVG_PIXELS_PER_UNIT, min=0.0001, soft_max=10000.0)
     batch_mode: bpy.props.EnumProperty(name="Batch Mode", items=EXPORT_BATCH_MODES, default="OFF")
     use_selection: bpy.props.BoolProperty(name="Selected Objects", default=True)
     use_active_collection: bpy.props.BoolProperty(name="Active Collection", default=False)
