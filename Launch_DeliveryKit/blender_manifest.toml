@@ -2,7 +2,7 @@ schema_version = "1.0.0"
 
 id = "Launch_Delivery_Kit"
 name = "Launch Delivery Kit"
-version = "0.4.2"
+version = "0.4.3"
 tagline = "Quickly export selections to a folder in a variety of formats"
 maintainer = "John Einselen <jeinselen@gmail.com>"
 website = "https://github.com/jeinselen/Blender-DeliveryKit"
@@ -11,6 +11,7 @@ license = ["SPDX:GPL-3.0-or-later"]
 type = "add-on"
 tags = ["3D View", "Add Curve", "Add Mesh", "Import-Export", "Object", "Pipeline", "Scene", "UV"]
 blender_version_min = "5.2.0"
+wheels = ["./wheels/svgelements-1.9.6-py2.py3-none-any.whl"]
 
 [permissions]
 files = "Accessing directory structure and exporting files"

@@ -7,10 +7,10 @@ from mathutils import Vector
 
 try:
     from .utility_io import CURVE_SPACES, EXPORT_BATCH_MODES, export_curve_data, export_objects, invoke_import, object_export_path, remove_imported
-    from .utility_svg import SVG_PIXELS_PER_UNIT, element_subpaths, is_same_point, mat_point, svg_number, svg_shape_elements, vlen, vsub
+    from .utility_svg import SVG_PIXELS_PER_UNIT, is_same_point, read_svg_shapes, svg_number, vlen, vsub
 except ImportError:
     from utility_io import CURVE_SPACES, EXPORT_BATCH_MODES, export_curve_data, export_objects, invoke_import, object_export_path, remove_imported
-    from utility_svg import SVG_PIXELS_PER_UNIT, element_subpaths, is_same_point, mat_point, svg_number, svg_shape_elements, vlen, vsub
+    from utility_svg import SVG_PIXELS_PER_UNIT, is_same_point, read_svg_shapes, svg_number, vlen, vsub
 
 
 EPS = 1.0e-9
@@ -629,8 +629,8 @@ class DELIVERYKIT_OT_export_svg_curve(bpy.types.Operator, ExportHelper):
 
 
 def import_svg(context, filepath, pixels_per_unit=SVG_PIXELS_PER_UNIT):
-    root = ET.parse(filepath).getroot()
     scale = 1.0 / max(float(pixels_per_unit), EPS)
+    shapes = read_svg_shapes(filepath)
     curve = bpy.data.curves.new(os.path.splitext(os.path.basename(filepath))[0] or "SVG Curves", "CURVE")
     obj = None
     try:
@@ -638,13 +638,12 @@ def import_svg(context, filepath, pixels_per_unit=SVG_PIXELS_PER_UNIT):
         curve.resolution_u = 24
 
         imported = 0
-        for element, transform, _style in svg_shape_elements(root):
-
+        for shape in shapes:
+            # Subpaths are in SVG pixels with transforms applied; Y flips to Blender up
             def convert(point):
-                x, y = mat_point(transform, point)
-                return (x * scale, -y * scale, 0.0)
+                return (point[0] * scale, -point[1] * scale, 0.0)
 
-            for sub in element_subpaths(element):
+            for sub in shape.subpaths:
                 if sub.kind == "POLY":
                     spline = add_poly_spline(curve, [convert(point) for point in sub.points], sub.cyclic)
                 else:

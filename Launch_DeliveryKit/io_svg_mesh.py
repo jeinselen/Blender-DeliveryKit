@@ -2,7 +2,6 @@
 
 import math
 import os
-import re
 import xml.etree.ElementTree as ET
 
 import bpy
@@ -10,47 +9,10 @@ from bpy_extras.io_utils import ExportHelper, ImportHelper, poll_file_object_dro
 from mathutils import Vector
 
 from .utility_io import EXPORT_BATCH_MODES, export_objects, invoke_import, object_export_path, remove_imported
-from .utility_svg import SVG_PIXELS_PER_UNIT, element_subpaths, mat_point, svg_number, svg_shape_elements
+from .utility_svg import SVG_PIXELS_PER_UNIT, read_svg_shapes, svg_number
 
 
 EPS = 1.0e-8
-
-
-NAMED_COLORS = {
-    "black": (0.0, 0.0, 0.0), "white": (1.0, 1.0, 1.0), "red": (1.0, 0.0, 0.0),
-    "green": (0.0, 0.50196, 0.0), "blue": (0.0, 0.0, 1.0), "yellow": (1.0, 1.0, 0.0),
-    "cyan": (0.0, 1.0, 1.0), "aqua": (0.0, 1.0, 1.0), "magenta": (1.0, 0.0, 1.0),
-    "fuchsia": (1.0, 0.0, 1.0), "gray": (0.50196, 0.50196, 0.50196),
-    "grey": (0.50196, 0.50196, 0.50196), "orange": (1.0, 0.64706, 0.0),
-    "purple": (0.50196, 0.0, 0.50196), "transparent": (0.0, 0.0, 0.0),
-}
-
-
-def _color(value, opacity=1.0):
-    text = (value or "").strip().lower()
-    if not text or text == "none":
-        return None
-    alpha = max(0.0, min(1.0, float(opacity)))
-    if text.startswith("#"):
-        digits = text[1:]
-        if len(digits) in {3, 4}:
-            digits = "".join(char * 2 for char in digits)
-        if len(digits) in {6, 8}:
-            channels = [int(digits[index:index + 2], 16) / 255.0 for index in range(0, len(digits), 2)]
-            if len(channels) == 4:
-                alpha *= channels[3]
-            return (*channels[:3], alpha)
-    match = re.match(r"rgba?\((.*)\)", text)
-    if match:
-        parts = [part.strip() for part in match.group(1).split(",")]
-        if len(parts) >= 3:
-            rgb = [float(part[:-1]) / 100.0 if part.endswith("%") else float(part) / 255.0 for part in parts[:3]]
-            if len(parts) > 3:
-                alpha *= float(parts[3][:-1]) / 100.0 if parts[3].endswith("%") else float(parts[3])
-            return (*[max(0.0, min(1.0, item)) for item in rgb], max(0.0, min(1.0, alpha)))
-    if text in NAMED_COLORS:
-        return (*NAMED_COLORS[text], 0.0 if text == "transparent" else alpha)
-    return (0.0, 0.0, 0.0, alpha)
 
 
 def _axis_point(point, _plane, _depth, pixels_per_unit):
@@ -69,8 +31,8 @@ def _place_import_vertex(coordinate, plane, depth):
     return (coordinate.x, -depth, coordinate.y)
 
 
-def _add_subpath(curve, subpath, transform, plane, depth, pixels_per_unit):
-    convert = lambda point: _axis_point(mat_point(transform, point), plane, depth, pixels_per_unit)
+def _add_subpath(curve, subpath, plane, depth, pixels_per_unit):
+    convert = lambda point: _axis_point(point, plane, depth, pixels_per_unit)
     if subpath.kind == "BEZIER" and subpath.segments:
         count = len(subpath.segments) if subpath.cyclic else len(subpath.segments) + 1
         spline = curve.splines.new("BEZIER")
@@ -93,21 +55,14 @@ def _add_subpath(curve, subpath, transform, plane, depth, pixels_per_unit):
 
 
 def import_svg_mesh(context, filepath, plane="XY", layer_offset=0.001, pixels_per_unit=SVG_PIXELS_PER_UNIT, resolution=12):
-    root = ET.parse(filepath).getroot()
-    elements = svg_shape_elements(root)
-    if not elements:
+    shapes = read_svg_shapes(filepath)
+    if not shapes:
         raise ValueError("No supported SVG shapes were found")
 
     vertices, faces, face_colors = [], [], []
-    for layer, (element, transform, style) in enumerate(elements):
-        subpaths = element_subpaths(element)
-        if not subpaths:
-            continue
-        opacity = float(style.get("opacity", 1))
-        fill = _color(style.get("fill"), opacity * float(style.get("fill-opacity", 1)))
-        stroke = _color(style.get("stroke"), opacity * float(style.get("stroke-opacity", 1)))
-        color = fill if fill is not None else stroke
-        if color is None:
+    for layer, shape in enumerate(shapes):
+        color = shape.fill if shape.fill is not None else shape.stroke
+        if not shape.subpaths or color is None:
             continue
         curve = bpy.data.curves.new("SVG Import Element", "CURVE")
         temp_obj = None
@@ -116,8 +71,8 @@ def import_svg_mesh(context, filepath, plane="XY", layer_offset=0.001, pixels_pe
             curve.resolution_u = max(1, int(resolution))
             curve.render_resolution_u = max(1, int(resolution))
             curve.fill_mode = "BOTH"
-            for subpath in subpaths:
-                _add_subpath(curve, subpath, transform, plane, layer * layer_offset, pixels_per_unit)
+            for subpath in shape.subpaths:
+                _add_subpath(curve, subpath, plane, layer * layer_offset, pixels_per_unit)
             temp_obj = bpy.data.objects.new("SVG Import Element", curve)
             context.collection.objects.link(temp_obj)
             context.view_layer.update()

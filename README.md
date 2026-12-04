@@ -92,6 +92,7 @@ Other changes that affect existing workflows:
 - CSV point exports no longer repeat the vertex position as `position_x`/`position_y`/`position_z` columns, and now include boolean (`_bool`), 8-bit integer (`_i8`), byte color (`_r8`/`_g8`/`_b8`/`_a8`, 0–255 sRGB), and quaternion (`_qw`/`_qx`/`_qy`/`_qz`) attributes, which CSV point imports read back
 - SplineMaker JSON exports write each spline's `resolution_u`
 - SVG path arc flags written without separators (`a5 5 0 0010 0`) are read per the SVG spec, and path data with an error keeps the shapes before the error
+- SVG imports are parsed with the bundled [svgelements](https://github.com/meerk40t/svgelements) wheel (MIT), which adds `<style>` classes, units such as `mm`, and every CSS color name. Imports still use the file's user units (the viewBox scale is not applied)
 
 
 
